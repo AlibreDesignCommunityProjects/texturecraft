@@ -182,7 +182,7 @@ pub struct Shade {
     pub height_to_normal: texturecraft_core::HeightToNormalMethod,
     /// -1 for DirectX normal maps in the normal channel, 1 for OpenGL.
     pub normal_y: f32,
-    /// 0 material, 1 channel, 2 mesh map (aux texture), 3 UV checker.
+    /// 0 material, 1 channel, 2 mesh map (aux texture), 3 UV checker, 4 combined normal, 5 flat grey (2D view only)
     pub view_mode: u32,
     /// Channel index for view mode 1 (channel order, see the shader).
     pub channel: u32,

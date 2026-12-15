@@ -617,7 +617,8 @@ fn the_view_menu_picks_the_neutral_or_the_painted_material_in_bake_mode() {
     harness.run_steps(2);
 
     assert!(harness.state().ui.bake_visualization.neutral_shown, "bake mode starts on the neutral material");
-    harness.get_by_value("Neutral Material").click();
+    // A split shows the 3D and the 2D view, each with the picker of the one view list
+    harness.get_all_by_value("Neutral Material").next().unwrap().click();
     harness.run_steps(3);
 
     assert!(harness.query_by_label("UV checker").is_none(), "bake mode lists lighting and mesh maps only");
@@ -625,7 +626,8 @@ fn the_view_menu_picks_the_neutral_or_the_painted_material_in_bake_mode() {
     harness.run_steps(3);
 
     assert!(!harness.state().ui.bake_visualization.neutral_shown);
-    harness.get_by_value("Material");
+    assert!(harness.query_all_by_value("Neutral Material").next().is_none(), "every picker follows the pick");
+    harness.get_all_by_value("Material").next().unwrap();
 }
 
 #[test]
@@ -843,4 +845,44 @@ fn painting_the_cage_shows_only_the_selected_sets_meshes_until_it_stops() {
     harness.state_mut().ui.mode = Mode::Painting;
     harness.run_steps(3);
     assert!(!harness.state().ui.bake_visualization.selected_set_only, "the switch goes back once painting stops");
+}
+
+/// The top-bar button whose label starts with `name` (its tooltip adds the shortcut), and whether it is enabled
+fn top_bar_button(harness: &Harness<'_, TextureCraftApp>, name: &str) -> Option<bool> {
+    harness
+        .get_all_by_role(Role::Button)
+        .find(|button| button.accesskit_node().label().is_some_and(|label| label.starts_with(name)))
+        .map(|button| !button.accesskit_node().is_disabled())
+}
+
+#[test]
+fn baking_keeps_the_view_layout_and_its_shortcuts_and_rendering_greys_the_layout() {
+    use texturecraft_ui_egui::state::ViewLayout;
+
+    // Frames past the tooltip delay
+    const TOOLTIP_FRAMES: usize = 60;
+
+    let mut harness = harness(Some(BakedMap::AmbientOcclusion));
+    harness.state_mut().ui.layout = ViewLayout::Only3D;
+    harness.run_steps(3);
+    assert_eq!(top_bar_button(&harness, "3D view only"), Some(true), "Baking has the layout dropdown");
+    assert!(top_bar_button(&harness, "Perspective").is_some(), "and the camera type");
+    let bake_x = |harness: &Harness<'_, TextureCraftApp>| harness.get_by_label_contains("Return to Painting Mode").rect().center().x;
+    let alone = bake_x(&harness);
+    harness.key_press(egui::Key::F1);
+    harness.run_steps(3);
+    assert_eq!(harness.state().ui.layout, ViewLayout::Split, "F1 works in Baking");
+    assert!(bake_x(&harness) < alone, "the Bake bar moves under the 3D half of the split");
+
+    harness.state_mut().ui.mode = Mode::Rendering;
+    harness.run_steps(4);
+    assert_eq!(top_bar_button(&harness, "3D/2D views"), Some(false), "Rendering shows only the 3D view, so its layout is greyed");
+
+    let reason = "Rendering mode shows the 3D view only";
+    assert!(harness.query_by_label_contains(reason).is_none(), "no reason before hovering");
+    let layout = harness.get_all_by_role(Role::Button).find(|button| button.accesskit_node().label().is_some_and(|label| label.starts_with("3D/2D views")));
+    let layout = layout.expect("the greyed layout dropdown").rect();
+    harness.hover_at(layout.center());
+    harness.run_steps(TOOLTIP_FRAMES);
+    assert!(harness.query_by_label_contains(reason).is_some(), "hovering the greyed layout says why");
 }

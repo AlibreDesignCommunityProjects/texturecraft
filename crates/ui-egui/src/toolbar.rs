@@ -57,6 +57,7 @@ pub fn paint_bar(app: &mut TextureCraftApp, ui: &mut egui::Ui) {
                 mode_buttons(app, ui);
 
                 if app.ui.mode != Mode::Painting {
+                    other_mode_bar(app, ui);
                     return;
                 }
 
@@ -76,6 +77,19 @@ pub fn paint_bar(app: &mut TextureCraftApp, ui: &mut egui::Ui) {
             });
         });
     });
+}
+
+/// Baking's and Rendering's bar beside the mode buttons (right to left): the view dropdowns, the layout greyed in Rendering
+fn other_mode_bar(app: &mut TextureCraftApp, ui: &mut egui::Ui) {
+    if !app.session.project_open {
+        return;
+    }
+
+    ui.add(egui::Separator::default().spacing(BAR_SEPARATOR_WIDTH));
+    rotation_dropdown(app, ui);
+    projection_dropdown(app, ui);
+    let baking = app.ui.mode == Mode::Baking;
+    ui.add_enabled_ui(baking, |ui| layout_dropdown(app, ui)).inner.on_disabled_hover_text(tr("Rendering mode shows the 3D view only"));
 }
 
 /// Width of `view_buttons`, so the bar knows when to move them into the scrolling strip
@@ -111,7 +125,7 @@ fn view_buttons(app: &mut TextureCraftApp, ui: &mut egui::Ui) {
 }
 
 /// The 3D/2D, 3D-only and 2D-only layouts and the swap, showing the current one's icon
-fn layout_dropdown(app: &mut TextureCraftApp, ui: &mut egui::Ui) {
+fn layout_dropdown(app: &mut TextureCraftApp, ui: &mut egui::Ui) -> egui::Response {
     const LAYOUTS: [(ViewLayout, &str, &str, &str); 3] = [
         (ViewLayout::Split, ic::SQUARE_SPLIT_HORIZONTAL, "3D/2D views", "ui.layout.split"),
         (ViewLayout::Only3D, ic::SPHERE, "3D view only", "ui.layout.3d"),
@@ -121,7 +135,7 @@ fn layout_dropdown(app: &mut TextureCraftApp, ui: &mut egui::Ui) {
     let (_, icon, label, command) = LAYOUTS.iter().find(|(layout, ..)| *layout == app.ui.layout).unwrap_or(&LAYOUTS[0]);
     let tooltip = app.bindings.tip(tr(label), command);
     let mut chosen = None;
-    icon_dropdown(ui, "view_layout", icon, &tooltip, |ui| {
+    let response = icon_dropdown(ui, "view_layout", icon, &tooltip, |ui| {
         for (layout, icon, label, command) in LAYOUTS {
             if dropdown_row(ui, icon, tr(label), app.bindings.hint(command), app.ui.layout == layout) {
                 chosen = Some(command);
@@ -135,6 +149,8 @@ fn layout_dropdown(app: &mut TextureCraftApp, ui: &mut egui::Ui) {
     if let Some(command) = chosen {
         crate::menus::invoke(app, &ui.ctx().clone(), command);
     }
+
+    response
 }
 
 /// Perspective or orthographic projection, the same setting as the Display Settings checkbox
@@ -179,7 +195,7 @@ fn rotation_dropdown(app: &mut TextureCraftApp, ui: &mut egui::Ui) {
 }
 
 /// An icon button with a caret that opens `menu` below it, highlighted while open
-pub(crate) fn icon_dropdown(ui: &mut egui::Ui, id_salt: &str, icon: &str, tooltip: &str, menu: impl FnOnce(&mut egui::Ui)) {
+pub(crate) fn icon_dropdown(ui: &mut egui::Ui, id_salt: &str, icon: &str, tooltip: &str, menu: impl FnOnce(&mut egui::Ui)) -> egui::Response {
     let button_size = ui.spacing().interact_size.y;
     let popup_id = ui.make_persistent_id(id_salt);
     let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
@@ -189,6 +205,7 @@ pub(crate) fn icon_dropdown(ui: &mut egui::Ui, id_salt: &str, icon: &str, toolti
     }
 
     egui::Popup::menu(&response).id(popup_id).show(menu);
+    response
 }
 
 /// One dropdown entry: icon, label and shortcut. Returns true when clicked
