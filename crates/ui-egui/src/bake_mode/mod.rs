@@ -28,6 +28,7 @@ mod map_thumbnails;
 mod mesh_map_bakers;
 pub use map_thumbnails::MapThumbnails;
 mod row_click;
+mod set_list_bar;
 mod set_picker;
 mod set_picker_purpose;
 mod set_picker_row;
@@ -61,6 +62,9 @@ pub fn texture_sets(app: &mut TextureCraftApp, ui: &mut Ui) {
     let selection = BakeSetSelection::range(ui.ctx(), &app.session);
     let mut chosen = None;
     let mut buttons = Vec::with_capacity(count);
+
+    set_list_bar::set_list_bar(app, ui);
+
     egui::ScrollArea::vertical().id_salt("bake_texture_sets").auto_shrink([false; 2]).show(ui, |ui| {
         if let Some(range) = &selection
             && let Some(set) = app.session.doc.project.texture_sets.get(active)

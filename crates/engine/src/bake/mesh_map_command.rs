@@ -45,7 +45,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "Bake settings",
             [],
             None,
-            "{ts?: index|[indices]|\"all\"|\"selected\" (default: the active set), exactTargets?: true (edit only the named sets without propagating to sync partners), model?: complete nested BakeSettings (named enum values), preserveEnabled?: keep each texture set enabled flag when replacing the model, preset?: allow legacy flat-parameter ranges for the model, patch?: nested BakeSettings fields to update after model (omitted fields stay unchanged, null clears optional fields), resolution?, outputSizeLinked?: true (height follows width)|false (retain each set's effective height), antialiasing?: 1|2|4|8, dilation?, ao?: {rays?, maxDistance?, spread?: degrees (180 = hemisphere), distribution?: cosine|uniform, ignoreBackface?: never|always|byMeshName, selfOcclusion?: always|sameMeshName}, thickness?: {rays?, maxDistance?, spread?, distribution?}, bentNormal?: {rays?, maxDistance?, spread?, distribution?}, rays?, maxDistance? (all three ray maps), curvatureMethod?: normalMap|mesh, positionOneAxis?: true (keep an existing axis or choose X)|false (use all axes), positionMode?: boundingBox|boundingSphere|none, maps?: [ids], invertMaps?: true (invert each target's checks after maps), enabled?, useLowAsHigh?, maxFrontal?, maxRear?, averageNormals?, lowSuffix?, highSuffix?}",
+            "{ts?: index|[indices]|\"all\"|\"selected\" (default: the active set), exactTargets?: true (edit only the named sets without propagating to sync partners), model?: complete nested BakeSettings (named enum values), preserveEnabled?: keep each texture set enabled flag when replacing the model, preset?: allow legacy flat-parameter ranges for the model, patch?: nested BakeSettings fields to update after model (omitted fields stay unchanged, null clears optional fields), resolution?, outputSizeLinked?: true (height follows width)|false (retain each set's effective height), antialiasing?: 1|2|4|8, dilation?, ao?: {rays?, maxDistance?, spread?: degrees (180 = hemisphere), distribution?: cosine|uniform, ignoreBackface?: never|always|byMeshName, selfOcclusion?: always|sameMeshName}, thickness?: {rays?, maxDistance?, spread?, distribution?}, bentNormal?: {rays?, maxDistance?, spread?, distribution?}, rays?, maxDistance? (all three ray maps), curvatureMethod?: normalMap|mesh, positionOneAxis?: true (keep an existing axis or choose X)|false (use all axes), positionMode?: boundingBox|boundingSphere|none, maps?: [ids], invertMaps?: true (invert each target's checks after maps), enabled?, invertEnabled?: true (flip each target's enabled flag), useLowAsHigh?, maxFrontal?, maxRear?, averageNormals?, lowSuffix?, highSuffix?}",
             always,
             settings
         ),
@@ -701,6 +701,10 @@ fn apply_settings(settings: &mut BakeSettings, params: &Value, command: &str, ex
         settings.maps.select(selected);
     }
 
+    if boolp(params, "invertEnabled") == Some(true) {
+        settings.common.is_enabled = !settings.common.is_enabled;
+    }
+
     if boolp(params, "invertMaps") == Some(true) {
         for map in BakedMap::ALL {
             settings.maps.set_enabled(map, !settings.maps.is_enabled(map));
@@ -934,7 +938,7 @@ fn apply_rays(settings: &mut RaySettings, params: &Value, command: &str, limits:
 
 fn updated_settings(session: &Session, params: &Value, command: &str, exact_targets: bool, limits: BakeDistanceLimits) -> Result<Vec<(usize, BakeSettings)>> {
     // A malformed targeting flag must never silently widen a write to sync partners
-    for flag in ["exactTargets", "outputSizeLinked", "positionOneAxis", "invertMaps"] {
+    for flag in ["exactTargets", "outputSizeLinked", "positionOneAxis", "invertMaps", "invertEnabled"] {
         if params.get(flag).is_some_and(|value| !value.is_boolean()) {
             return Err(bad(command, format!("{flag} must be a boolean")));
         }

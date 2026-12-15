@@ -243,8 +243,10 @@ Pass `true` to make each height follow its width. An explicit height goes in the
 `common.resolution_height` patch.
 
 Pass `invertMaps: true` to reverse each target's checked maps individually. If `maps` is
-also supplied, inversion follows that selection. `exactTargets`, `outputSizeLinked`,
-`positionOneAxis` and `invertMaps` require JSON booleans.
+also supplied, inversion follows that selection. Pass `invertEnabled: true` to flip whether
+each target set is checked for baking (the Baking list's Invert Checked Texture Sets).
+`exactTargets`, `outputSizeLinked`, `positionOneAxis`, `invertMaps` and `invertEnabled` require
+JSON booleans.
 
 Settings passed to `bake.run` follow the default sync rules, while only the requested texture
 sets bake. The settings and baked maps share one undo step.

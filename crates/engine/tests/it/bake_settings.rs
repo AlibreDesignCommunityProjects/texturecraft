@@ -237,3 +237,18 @@ fn a_kept_sampling_radius_stays_valid_when_other_curvature_settings_change_after
 
     assert_eq!(session.doc.project.texture_sets[0].bake.maps.curvature.parameters.mesh.sampling_radius, 500.0);
 }
+
+#[test]
+fn invert_enabled_flips_each_set_in_one_undo_step() {
+    let mut session = session();
+    let enabled = |session: &Session| session.doc.project.texture_sets.iter().map(|set| set.bake.common.is_enabled).collect::<Vec<_>>();
+    let before = enabled(&session);
+    let history_steps = session.history_labels().len();
+
+    execute(&mut session, "bake.settings", &json!({"ts": "all", "invertEnabled": true})).unwrap();
+
+    let after = enabled(&session);
+    assert!(before.iter().zip(&after).all(|(was, now)| was != now), "{before:?} -> {after:?}");
+    assert_eq!(session.history_labels().len(), history_steps + 1);
+    assert!(execute(&mut session, "bake.settings", &json!({"ts": "all", "invertEnabled": "yes"})).is_err());
+}

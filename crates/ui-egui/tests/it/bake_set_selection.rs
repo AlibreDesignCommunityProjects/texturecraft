@@ -426,3 +426,33 @@ fn confirming_a_legacy_ray_count_does_not_replace_it_with_the_slider_limit() {
     }
     assert_eq!(settings(&harness), expected, "an explicit supported edit still assigns the value throughout the range");
 }
+
+#[test]
+fn the_set_list_bar_checks_and_shows_sets_with_one_undo_step_each() {
+    let mut harness = four_sets();
+    let checked = |harness: &Harness<'_, TextureCraftApp>| settings(harness).iter().map(|set| set.common.is_enabled).collect::<Vec<_>>();
+    let before = checked(&harness);
+    let steps = harness.state().session.history_labels().len();
+
+    click(&mut harness, Role::Button, "Texture sets to bake");
+    click(&mut harness, Role::Button, "Invert Checked Texture Sets");
+    let inverted = checked(&harness);
+    assert!(before.iter().zip(&inverted).all(|(was, now)| was != now), "{before:?} -> {inverted:?}");
+    assert_eq!(harness.state().session.history_labels().len(), steps + 1, "one undo step for every set");
+
+    click(&mut harness, Role::Button, "Texture sets to bake");
+    click(&mut harness, Role::Button, "Check All Texture Sets");
+    assert!(checked(&harness).iter().all(|on| *on));
+    click(&mut harness, Role::Button, "Texture sets to bake");
+    assert!(harness.get_by_role_and_label(Role::Button, "Check All Texture Sets").accesskit_node().is_disabled(), "nothing left to check");
+    harness.key_press(Key::Escape);
+    harness.run_steps(3);
+
+    select(&mut harness, 1, Modifiers::NONE);
+    click(&mut harness, Role::Button, "Show only the selected texture set");
+    let visible = harness.state().session.doc.project.texture_sets.iter().map(|set| set.visible).collect::<Vec<_>>();
+    assert!(visible.iter().enumerate().all(|(index, shown)| *shown == (index == 1)), "{visible:?}");
+    click(&mut harness, Role::Button, "Show or hide texture sets");
+    click(&mut harness, Role::Button, "Show All");
+    assert!(harness.state().session.doc.project.texture_sets.iter().all(|set| set.visible));
+}
