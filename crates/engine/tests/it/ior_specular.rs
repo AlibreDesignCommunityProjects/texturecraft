@@ -13,6 +13,80 @@ fn session() -> Session {
     Session::new_project("Ior", primitives::sphere(1.0, 16, 8), "builtin:sphere", None, 128).unwrap()
 }
 
+#[test]
+fn undoing_a_stroke_keeps_the_current_shader_and_display() {
+    let mut session = session();
+    execute(&mut session, "layer.add.paint", &json!({})).unwrap();
+    let before = session.history_labels();
+    session.begin_stroke_uv([0.5, 0.5].into(), 1.0).unwrap();
+    session.end_stroke().unwrap();
+    let painted = session.history_labels();
+    assert_ne!(before, painted);
+    execute(&mut session, "display.set", &json!({"ior": 2.0, "environment": "Night", "exposure": 2.0, "postEffects": true})).unwrap();
+    let edited = session.doc.project.display.clone();
+
+    session.undo().unwrap();
+
+    assert_eq!(session.history_labels(), before);
+    assert_eq!(session.doc.project.display, edited);
+
+    execute(&mut session, "display.set", &json!({"exposure": -1.0})).unwrap();
+    session.redo().unwrap();
+
+    assert_eq!(session.history_labels(), painted);
+    assert_eq!(session.doc.project.display.env_exposure, -1.0);
+    assert_eq!(session.doc.project.display.ior, edited.ior);
+}
+
+#[test]
+fn shader_history_leaves_layers_and_lighting_alone() {
+    let mut session = session();
+    let initial = session.doc.project.display.ior;
+    execute(&mut session, "display.set", &json!({"ior": 1.8})).unwrap();
+    execute(&mut session, "display.set", &json!({"ior": 2.0, "merge": true})).unwrap();
+    execute(&mut session, "layer.add.fill", &json!({})).unwrap();
+    let layer = session.selected_layer();
+    execute(&mut session, "display.set", &json!({"environment": "Night"})).unwrap();
+
+    execute(&mut session, "shader.undo", &json!({})).unwrap();
+
+    assert_eq!(session.doc.project.display.ior, initial);
+    assert_eq!(session.doc.project.display.environment, "Night");
+    assert_eq!(session.selected_layer(), layer);
+    assert!(session.can_undo());
+    assert!(execute(&mut session, "shader.undo", &json!({})).is_err());
+
+    session.undo().unwrap();
+    execute(&mut session, "shader.redo", &json!({})).unwrap();
+
+    assert_eq!(session.doc.project.display.ior, 2.0);
+    assert!(session.can_redo());
+    execute(&mut session, "shader.undo", &json!({})).unwrap();
+    execute(&mut session, "display.set", &json!({"parallax": true})).unwrap();
+    assert!(execute(&mut session, "shader.redo", &json!({})).is_err());
+}
+
+#[test]
+fn environment_follows_renames_and_falls_back_when_undo_removes_the_image() {
+    let mut session = session();
+    execute(&mut session, "display.set", &json!({"environment": "Night"})).unwrap();
+    let png = texturecraft_formats::gray16_png(1, 1, [0.5].into_iter()).unwrap();
+    let name = session.import_resource_bytes("sky.png", png).unwrap();
+    let renamed = execute(&mut session, "resource.rename", &json!({"name": name, "to": "sunset"})).unwrap()["name"].as_str().unwrap().to_string();
+    execute(&mut session, "display.set", &json!({"environment": format!("resource:{renamed}"), "exposure": 1.0})).unwrap();
+
+    session.undo().unwrap();
+    assert_eq!(session.doc.project.display.environment_resource(), Some(name.as_str()));
+    session.redo().unwrap();
+    assert_eq!(session.doc.project.display.environment_resource(), Some(renamed.as_str()));
+    session.undo().unwrap();
+    session.undo().unwrap();
+
+    let display = &session.doc.project.display;
+    assert!(texturecraft_engine::core::project::ENVIRONMENTS.contains(&display.environment.as_str()));
+    assert_eq!(display.env_exposure, 1.0);
+}
+
 fn opt_in(session: &mut Session) {
     execute(session, "display.set", &json!({"iorSpecular": true, "ior": IOR})).unwrap();
 }
