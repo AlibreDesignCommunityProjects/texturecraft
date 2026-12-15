@@ -598,6 +598,8 @@ pub struct Session {
     pub(crate) source: Arc<Mesh>,
     /// Fingerprint of the bake inputs in `source`, computed on first use
     pub(crate) low_poly_fingerprint: std::sync::OnceLock<u64>,
+    /// Upper limits of the bake distances for `source`, computed on first use
+    pub(crate) bake_distance_limits: std::sync::OnceLock<crate::bake::BakeDistanceLimits>,
     /// Fingerprint of the packed mesh file, computed only for bakes that read its material colors.
     pub(crate) low_material_file_fingerprint: std::sync::OnceLock<u64>,
     /// Skew and cage strokes so far
@@ -731,6 +733,7 @@ impl Session {
             project_id,
             source,
             low_poly_fingerprint: Default::default(),
+            bake_distance_limits: Default::default(),
             low_material_file_fingerprint: Default::default(),
             painted_strokes: 0,
             mesh,

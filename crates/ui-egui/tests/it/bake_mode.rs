@@ -768,3 +768,41 @@ fn dragging_secondary_rays_is_one_undo_step() {
     assert_ne!(session.doc.project.texture_sets[0].bake.maps.ao.parameters.rays.rays, rays_before, "the drag changed the rays");
     assert_eq!(session.history_labels().len(), history_steps + 1, "{:?}", session.history_labels());
 }
+
+#[test]
+fn cage_distance_reaches_five_units_on_a_180_unit_mesh() {
+    let mut mesh = texturecraft_engine::geom::primitives::material_ball();
+    let (bounds_min, bounds_max) = mesh.bounds();
+    let scale = 180.0 / (bounds_max - bounds_min).max_element();
+    for position in &mut mesh.positions {
+        *position *= scale;
+    }
+    let mut session = texturecraft_engine::Session::new_project("Large mesh", mesh, "builtin:material_ball", None, 128).unwrap();
+    // The sets share their cage settings, so the option is off on all of them, as the panel's check leaves it
+    for texture_set in &mut session.doc.project.texture_sets {
+        texture_set.bake.cage.relative_to_bounding_box = false;
+    }
+    session.add_high_poly_bytes("High.obj", b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n".to_vec()).unwrap();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1600.0, 1500.0))
+        .with_context_setup(texturecraft_ui_egui::framework::install_headless)
+        .build_eframe(|context| TextureCraftApp::new(context, session));
+    harness.state_mut().ui.mode = Mode::Baking;
+    harness.run_steps(4);
+    harness.state_mut().ui.dock.focus(Panel::CommonSettings);
+    harness.run_steps(3);
+
+    for label in ["Max Frontal Distance", "Max Rear Distance"] {
+        harness.get_by_label(label).scroll_to_me();
+        harness.run_steps(3);
+        type_slider_value(&mut harness, label, "5");
+    }
+    assert!(harness.state().toasts.iter().all(|toast| !toast.error), "no set refuses the distance");
+    let cage = &harness.state().session.doc.project.texture_sets[0].bake.cage;
+    assert_eq!((cage.max_frontal, cage.max_rear), (5.0, 5.0), "both distances reach 5 scene units on a 180-unit mesh");
+
+    click(&mut harness, "Relative to Bounding Box");
+
+    let frontal = harness.state().session.doc.project.texture_sets[0].bake.cage.max_frontal;
+    assert!(frontal < 1.0, "relative to the bounding box the distance is a share of the mesh again, not {frontal}");
+}

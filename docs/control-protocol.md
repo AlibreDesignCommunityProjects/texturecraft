@@ -229,6 +229,12 @@ when combined, `patch` follows `model`, then the flat command parameters apply. 
 still targets the active set. Pass `exactTargets: true` to `bake.settings` to edit the named sets
 without updating their sync partners or changing group membership. When such a patch changes ray
 or curvature distance units, it clamps an omitted distance per set if it exceeds the new limit.
+In scene units (Relative to Bounding Box off) the cage distances, Max Occluder Distance and the
+curvature Sampling Radius reach at least what they reach relative to the bounding box on the
+loaded mesh's longest side, and never less than 0.05, 10 and 1; the short `maxFrontal`,
+`maxRear` and `maxDistance` forms are cut at those limits or at 1 (cage) and 10 (occluder),
+whichever is larger. Switching the cage's `relative_to_bounding_box` converts each set's cage
+distances that the call leaves out, sync partners included, so the cage stays where it was.
 For Position, `positionOneAxis: true` keeps each set's existing single axis and switches an
 All Axis set to X. Passing `false` switches each target to All Axis.
 

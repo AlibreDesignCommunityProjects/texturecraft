@@ -3,6 +3,7 @@
 mod auto_rebake;
 mod bake_cage_inputs;
 mod bake_checks;
+mod bake_distance_limits;
 mod bake_high_state;
 mod bake_log;
 mod bake_log_high;
@@ -29,6 +30,7 @@ mod sync_command;
 mod tile_command;
 
 pub use bake_cage_inputs::BakeCageInputs;
+pub use bake_distance_limits::BakeDistanceLimits;
 pub use bake_high_state::BakeHighState;
 pub use bake_log::BakeLog;
 pub use bake_log_high::BakeLogHigh;

@@ -320,7 +320,7 @@ fn edit_settings(
     let Some(before) = app.session.doc.project.texture_sets.get(set_index).map(|texture_set| texture_set.bake.clone()) else { return false };
 
     let range = BakeSetSelection::range(ui.ctx(), &app.session);
-    let mut edits = BakeSettingEdits::default();
+    let mut edits = BakeSettingEdits::new(&app.session);
     let mut settings = before.clone();
     let explicit = egui::ScrollArea::vertical()
         .id_salt(scroll_id)

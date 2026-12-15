@@ -314,10 +314,11 @@ fn disabling_relative_curvature_radius_preserves_the_radii_that_fit() {
 
     click(&mut harness, Role::CheckBox, "Relative to Bounding Box");
 
+    let limit = texturecraft_engine::bake::BakeDistanceLimits::of(&harness.state().session.mesh).sampling_radius(false);
     for set in &mut expected[..3] {
         let mesh = &mut set.maps.curvature.parameters.mesh;
         mesh.relative_to_bounding_box = false;
-        mesh.sampling_radius = mesh.sampling_radius.min(1.0);
+        mesh.sampling_radius = mesh.sampling_radius.min(limit);
     }
     assert_eq!(settings(&harness), expected);
 }
