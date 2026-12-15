@@ -315,3 +315,21 @@ fn a_matching_name_cut_short_shows_in_full_on_hover() {
 
     assert_eq!(harness.query_all_by_label(&label).count(), 2, "the tooltip carries both names in full");
 }
+
+#[test]
+fn the_failed_maps_line_opens_the_baking_log_and_a_clean_bake_clears_it() {
+    let mut harness = harness();
+    bake_with_set_1_failing(&mut harness, &[BakedMap::Id]);
+    let set = harness.state().session.doc.project.texture_sets[1].name.clone();
+    assert!(harness.query_by_label_contains(&format!("1 map of {set} failed.")).is_some(), "the line names the failed set");
+
+    harness.state_mut().ui.dock.close(Panel::BakingLog);
+    harness.run_steps(3);
+    harness.get_by_label("Open the Baking Log").click();
+    harness.run_steps(3);
+    assert!(harness.state().ui.dock.is_visible(Panel::BakingLog));
+
+    harness.state_mut().start_bake(vec![0]);
+    run_to_the_end(&mut harness);
+    assert!(harness.query_by_label_contains(&format!("of {set} failed.")).is_none(), "a clean bake clears the line");
+}

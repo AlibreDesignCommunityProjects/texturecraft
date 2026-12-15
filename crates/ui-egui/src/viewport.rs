@@ -202,7 +202,9 @@ pub fn central(app: &mut TextureCraftApp, ui: &mut Ui) {
         crate::render_mode::stop(app);
     }
     if let Some(bar) = bake_bar {
-        crate::bake_mode::bake_warnings(app, ui.ctx(), full, notice.unwrap_or(bar));
+        let below = notice.unwrap_or(bar);
+        let failed = crate::bake_mode::failed_maps_line(app, ui.ctx(), full, below);
+        crate::bake_mode::bake_warnings(app, ui.ctx(), full, failed.unwrap_or(below));
     }
 
     // Keep drawing until the 3D view finishes accumulating anti-aliasing samples

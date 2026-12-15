@@ -23,6 +23,8 @@ pub use bake_paint_brush::BakePaintBrush;
 pub(crate) use bake_visualization_panel::bake_visualization_panel;
 pub use bake_visualization_toggles::BakeVisualizationToggles;
 mod controls;
+mod failed_maps_line;
+pub(crate) use failed_maps_line::failed_maps_line;
 mod map_settings;
 mod map_thumbnails;
 mod mesh_map_bakers;
