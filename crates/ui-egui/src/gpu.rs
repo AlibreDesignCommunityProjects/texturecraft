@@ -1776,7 +1776,7 @@ impl GpuLink {
             }
 
             // Streamed bake maps replace document maps while the bake is visible
-            let preview = session.bake_preview_baked(texture_set);
+            let preview = session.bake_preview_baked(texture_set).filter(|_| session.bake_preview_takes_view());
             let baked = preview.or_else(|| session.doc.baked.get(&texture_set));
             let have = baked.and_then(|baked| baked.maps.get(&map));
             let revision = have.map(|data| Arc::as_ptr(data) as u64).unwrap_or(0);

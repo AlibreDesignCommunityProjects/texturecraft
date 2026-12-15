@@ -368,7 +368,8 @@ fn run_settings(app: &mut TextureCraftApp, range: Option<&RangeInclusive<usize>>
 fn preview_control(app: &mut TextureCraftApp, ui: &mut Ui) {
     use texturecraft_engine::PreviewShow;
 
-    let Some(preview) = app.session.bake_preview.as_ref() else { return };
+    // With live preview off the bake leaves the view alone, so there is nothing to pick
+    let Some(preview) = app.session.bake_preview.as_ref().filter(|preview| !preview.keeps_view) else { return };
 
     let show = preview.show;
 

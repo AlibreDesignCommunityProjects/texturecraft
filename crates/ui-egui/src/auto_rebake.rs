@@ -90,7 +90,7 @@ fn start(app: &mut TextureCraftApp, rebake: Due) {
 
     // The progress footer names the maps this rebake makes, not every checked map of the set
     let maps = app.session.auto_rebake_maps(set, map);
-    app.session.bake_preview_begin(vec![(set, maps.clone())]);
+    app.session.bake_preview_begin_with(vec![(set, maps.clone())], !app.ui.prefs.live_preview_baking);
     app.session.begin_map_bake_log(&[set], &maps);
     app.bake_report = bake_report::BakeReport { auto_rebake: true, ..bake_report::BakeReport::started(app.last_time) };
     app.bake = Some(BakeJob { queue: vec![set], current: None, total: 1, mesh_id: app.session.mesh_id, only: None, rebake: Some(rebake) });

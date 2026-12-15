@@ -72,6 +72,22 @@ fn the_view_shows_each_map_as_it_lands_and_the_previous_mode_comes_back() {
 }
 
 #[test]
+fn bake_leaves_the_view_alone_with_live_preview_off() {
+    let mut harness = harness();
+    harness.state_mut().ui.prefs.live_preview_baking = false;
+
+    harness.state_mut().start_bake(vec![0]);
+
+    assert!(harness.state().session.bake_preview_active(), "the bake still pauses painting");
+    assert!(harness.state().session.painting_blocked().is_some());
+    let seen = run_to_the_end(&mut harness);
+
+    assert!(seen.iter().all(|view| *view == ViewMode::UvChecker), "no frame showed a bake map: {seen:?}");
+    assert_eq!(harness.state().session.view, ViewMode::UvChecker);
+    assert!(MAPS.iter().all(|map| harness.state().session.doc.baked[&0].maps.contains_key(map)), "the bake still applies");
+}
+
+#[test]
 fn cancelling_before_a_map_finishes_restores_the_view_and_leaves_the_document_alone() {
     use std::sync::{Arc, atomic::Ordering, mpsc};
     use texturecraft_engine::bake::Progress;

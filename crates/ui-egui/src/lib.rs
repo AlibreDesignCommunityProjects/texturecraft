@@ -907,7 +907,7 @@ impl TextureCraftApp {
         // Restore the previous view before the real bake takes it over
         self.live_preview.release(&mut self.session);
         id_color_pick::IdColorPick::end(self);
-        self.session.bake_preview_begin(orders);
+        self.session.bake_preview_begin_with(orders, !self.ui.prefs.live_preview_baking);
 
         let total = sets.len();
         match only {
