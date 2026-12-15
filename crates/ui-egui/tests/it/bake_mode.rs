@@ -806,3 +806,22 @@ fn cage_distance_reaches_five_units_on_a_180_unit_mesh() {
     let frontal = harness.state().session.doc.project.texture_sets[0].bake.cage.max_frontal;
     assert!(frontal < 1.0, "relative to the bounding box the distance is a share of the mesh again, not {frontal}");
 }
+
+#[test]
+fn high_poly_and_cage_show_command_has_no_default_key_and_toggles_both() {
+    let mut harness = harness(None);
+    let binding = texturecraft_ui_egui::keymap::bindings().iter().find(|binding| binding.id == "ui.bake.highPolyCage");
+    assert!(binding.is_some_and(|binding| binding.default.is_none()), "the action is listed in the shortcuts without a key");
+    harness.state_mut().ui.bake_visualization.project_mesh.shown = false;
+
+    let context = harness.ctx.clone();
+    texturecraft_ui_egui::menus::invoke(harness.state_mut(), &context, "ui.bake.highPolyCage");
+
+    let toggles = harness.state().ui.bake_visualization;
+    let hidden = toggles.visualization(0);
+    assert!(!hidden.high_poly.shown && !hidden.cage_surface.shown && !hidden.cage_wire.shown);
+    assert!(toggles.project_mesh.shown, "hiding both shows the project mesh, so the view never goes empty");
+    texturecraft_ui_egui::menus::invoke(harness.state_mut(), &context, "ui.bake.highPolyCage");
+    let shown = harness.state().ui.bake_visualization.visualization(0);
+    assert!(shown.high_poly.shown && shown.cage_surface.shown);
+}
