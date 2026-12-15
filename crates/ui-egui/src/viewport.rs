@@ -103,6 +103,7 @@ pub fn central(app: &mut TextureCraftApp, ui: &mut Ui) {
             }
         });
     app.ui.bake_paint_brush.on = bake_painting;
+    app.ui.bake_visualization.follow_bake_painting(bake_painting);
 
     app.shader_compile = crate::shader_compile_notice::current(app);
 

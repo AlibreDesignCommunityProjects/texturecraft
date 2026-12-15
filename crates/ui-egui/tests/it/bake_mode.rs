@@ -825,3 +825,22 @@ fn high_poly_and_cage_show_command_has_no_default_key_and_toggles_both() {
     let shown = harness.state().ui.bake_visualization.visualization(0);
     assert!(shown.high_poly.shown && shown.cage_surface.shown);
 }
+
+#[test]
+fn painting_the_cage_shows_only_the_selected_sets_meshes_until_it_stops() {
+    let mut harness = harness(None);
+    harness.state_mut().session.add_high_poly_bytes("High.obj", b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n".to_vec()).unwrap();
+    harness.state_mut().ui.dock.focus(Panel::CommonSettings);
+    harness.run_steps(3);
+    assert!(!harness.state().ui.bake_visualization.selected_set_only);
+
+    harness.get(by().label_contains("Paint Cage")).click();
+    harness.run_steps(3);
+
+    assert!(harness.state().ui.bake_paint_brush.on, "the cage brush is on");
+    let selected = harness.state().session.ts();
+    assert_eq!(harness.state().ui.bake_visualization.visualization(selected).only_set, Some(selected), "the other sets' cages don't cover it");
+    harness.state_mut().ui.mode = Mode::Painting;
+    harness.run_steps(3);
+    assert!(!harness.state().ui.bake_visualization.selected_set_only, "the switch goes back once painting stops");
+}
