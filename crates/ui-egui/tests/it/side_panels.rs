@@ -385,6 +385,9 @@ fn keyboard_toggles_ior_reflectance_only_in_metallic_roughness() {
 #[test]
 fn shader_buttons_undo_and_redo_a_whole_slider_drag() {
     let mut harness = app();
+    // A project template can supply a finite scatter color beyond the slider range
+    let scatter = [2.0, 0.5, 0.5];
+    harness.state_mut().session.doc.project.display.scatter_color = scatter;
     click_rail(&mut harness, "Shader Settings");
     harness.get_by_label("Index of refraction").scroll_to_me();
     harness.run_steps(SETTLE_FRAMES);
@@ -402,6 +405,7 @@ fn shader_buttons_undo_and_redo_a_whole_slider_drag() {
     harness.run_steps(SETTLE_FRAMES);
     let dragged = harness.state().session.doc.project.display.ior;
     assert_ne!(dragged, original, "drag under {label:?}");
+    assert_eq!(harness.state().session.doc.project.display.scatter_color, scatter, "an IOR edit preserves the template's scatter color");
 
     let undo = harness.get_by_role_and_label(Role::Button, "Undo");
     assert!(!undo.accesskit_node().is_disabled());

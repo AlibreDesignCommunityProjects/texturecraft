@@ -79,6 +79,10 @@ pub(crate) fn body(app: &mut TextureCraftApp, ui: &mut Ui) {
 
     if let Some(merge) = crate::widgets::press_edit(ui, ui.make_persistent_id("shader_edit"), display != before) {
         let mut params = serde_json::json!(display);
+        let previous = serde_json::json!(before);
+        if let Some(fields) = params.as_object_mut() {
+            fields.retain(|name, value| previous[name] != *value);
+        }
         params["merge"] = merge.into();
         app.run("display.set", params);
     }

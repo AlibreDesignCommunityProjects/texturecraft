@@ -210,6 +210,23 @@ fn environment_lighting_follows_the_viewport_environment() {
 }
 
 #[test]
+fn undo_keeps_an_unchanged_sets_environment_composite() {
+    let mut s = Session::new_project("t", primitives::material_ball(), "builtin:material_ball", None, SIZE).unwrap();
+    execute(&mut s, "textureSet.select", &json!({"ts": 1})).unwrap();
+    execute(&mut s, "layer.add.fill", &json!({})).unwrap();
+    add_filter(&mut s, json!({"filter": "bakedLightingEnvironment"}));
+    execute(&mut s, "textureSet.select", &json!({"ts": 0})).unwrap();
+    execute(&mut s, "layer.add.paint", &json!({})).unwrap();
+    execute(&mut s, "display.set", &json!({"environment": "Night"})).unwrap();
+    s.update();
+    let revision = s.caches[1].material_revision;
+
+    s.undo().unwrap();
+
+    assert_eq!(s.caches[1].material_revision, revision, "undoing another set's layer leaves the relit set alone");
+}
+
+#[test]
 fn reimporting_the_selected_environment_relights_the_composite() {
     let mut session = session();
     let image_bytes = |rgb: [u8; 3]| {

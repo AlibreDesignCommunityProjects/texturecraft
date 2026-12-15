@@ -42,7 +42,8 @@ impl Document {
     /// Restore a layer or paint snapshot without rolling back either settings panel
     pub(crate) fn swap_content(&mut self, snapshot: &mut Self) {
         std::mem::swap(self, snapshot);
-        std::mem::swap(&mut self.project.display, &mut snapshot.project.display);
+        // Invalidation compares the displaced document against the restored one. Both use the live display
+        self.project.display.clone_from(&snapshot.project.display);
     }
 }
 
