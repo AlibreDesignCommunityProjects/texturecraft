@@ -190,7 +190,10 @@ pub fn central(app: &mut TextureCraftApp, ui: &mut Ui) {
     }
 
     sync.finish(app, ui, aux_view);
-    crate::shader_compile_notice::show(app, ui, full);
+
+    // The bake bar goes first so the compile notice and the bake warnings can stack above it, not under it
+    let bake_bar = (mode == crate::state::Mode::Baking).then(|| crate::bake_mode::bake_bar(app, ui.ctx(), full));
+    let notice = crate::shader_compile_notice::show(app, ui, full, bake_bar);
     crate::layer_pick_list::show(app, ui.ctx());
 
     if mode == crate::state::Mode::Rendering {
@@ -198,9 +201,8 @@ pub fn central(app: &mut TextureCraftApp, ui: &mut Ui) {
     } else if app.render.is_active() {
         crate::render_mode::stop(app);
     }
-    if mode == crate::state::Mode::Baking {
-        crate::bake_mode::bake_bar(app, ui.ctx(), full);
-        crate::bake_mode::bake_warnings(app, ui.ctx(), full);
+    if let Some(bar) = bake_bar {
+        crate::bake_mode::bake_warnings(app, ui.ctx(), full, notice.unwrap_or(bar));
     }
 
     // Keep drawing until the 3D view finishes accumulating anti-aliasing samples
