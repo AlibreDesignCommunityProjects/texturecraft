@@ -1869,13 +1869,23 @@ pub fn local_cache_folder(pref: &str) -> std::path::PathBuf {
     default_cache_folder().join("previews")
 }
 
-/// Where large temporary files go (cooked material maps, MaterialCraft hand-offs): `work` in the
-/// chosen local cache directory, else in the app's default cache folder
+/// Where large temporary files go (cooked material maps, MaterialCraft hand-offs): `work` in the local cache directory or the default cache folder
 #[cfg(not(target_arch = "wasm32"))]
 pub fn work_cache_folder(pref: &str) -> std::path::PathBuf {
+    local_cache_root(pref).join("work")
+}
+
+/// Where Save preprocessed scene files keeps prepared high polys: `prepared` in the local cache directory or the default cache folder
+#[cfg(not(target_arch = "wasm32"))]
+pub fn prepared_cache_folder(pref: &str) -> std::path::PathBuf {
+    local_cache_root(pref).join("prepared")
+}
+
+/// The chosen local cache directory when it is absolute, else the app's default cache folder
+#[cfg(not(target_arch = "wasm32"))]
+fn local_cache_root(pref: &str) -> std::path::PathBuf {
     let chosen = std::path::Path::new(pref.trim());
-    let cache = if chosen.is_absolute() { chosen.to_path_buf() } else { default_cache_folder() };
-    cache.join("work")
+    if chosen.is_absolute() { chosen.to_path_buf() } else { default_cache_folder() }
 }
 
 /// Where compiled GPU pipelines are kept between runs (Vulkan), one file per GPU, driver and app version.

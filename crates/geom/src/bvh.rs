@@ -5,6 +5,8 @@ use glam::{Vec3, Vec3A};
 
 use crate::Mesh;
 
+mod stored_bvh;
+
 #[derive(Clone, Copy, Debug)]
 struct Node {
     lo: Vec3A,

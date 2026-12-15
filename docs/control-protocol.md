@@ -510,7 +510,9 @@ corner, default true) and `libraries`
 (the folders the shelf scans for saved smart materials and masks). `live_preview_baking` enables
 the automatic Bake mode map preview when the panel's Map Preview switch is also on, and lets a
 bake or automatic rebake show each map in the 3D view as it finishes (off leaves the view alone).
-`show_keyboard_helper`, `only_selected_material_when_painting` and `save_preprocessed_scene_files`
+`save_preprocessed_scene_files` (default true) keeps the prepared high polys' ray trees in the
+`prepared` folder of `local_cache_directory`, so loading the same files again starts sooner;
+headless MCP sessions and `serve` keep none. `show_keyboard_helper` and `only_selected_material_when_painting`
 are stored preferences for future use. Cooked material maps and packages for MaterialCraft go to
 the `work` folder of `local_cache_directory`; an empty or relative path selects the app's per-user
 cache directory, or the profile cache for Nightly.

@@ -1,6 +1,6 @@
 use super::{BakeMesh, MergedHigh};
 use std::sync::{Arc, OnceLock};
-use texturecraft_geom::{Bvh, Mesh};
+use texturecraft_geom::Mesh;
 
 /// The high-definition meshes and the cage; undo and redo restore them with the document
 #[derive(Clone, Debug, Default)]
@@ -24,8 +24,7 @@ impl BakeMeshes {
         self.merged.as_ref()
     }
 
-    /// Merge the high polys again; an error (and no merged mesh) when together they hold more
-    /// vertices or indices than one mesh can address
+    /// Merge the high polys again; an error (and no merged mesh) when together they hold more vertices or indices than one mesh can address
     pub(crate) fn rebuild(&mut self) -> Result<(), String> {
         self.merged = None;
         if self.high.is_empty() {
@@ -43,12 +42,17 @@ impl BakeMeshes {
                 Arc::new(joined)
             }
         };
+
         let (mut base_color, mut file_ids) = (Vec::new(), Vec::new());
         for (file_index, source) in self.high.iter().enumerate() {
             file_ids.extend(std::iter::repeat_n(file_index as u32, source.mesh.submeshes.len()));
             base_color.extend(source.base_color.iter().cloned().chain(std::iter::repeat(None)).take(source.mesh.materials.len()));
         }
-        let bvh = Bvh::new(&mesh);
+
+        #[cfg(not(target_arch = "wasm32"))]
+        let bvh = super::prepared_cache::bvh_for(&self.high, &mesh);
+        #[cfg(target_arch = "wasm32")]
+        let bvh = texturecraft_geom::Bvh::new(&mesh);
         self.merged = Some(MergedHigh { file_ids: Arc::new(file_ids), mesh, bvh: Arc::new(bvh), base_color: Arc::new(base_color) });
         Ok(())
     }
