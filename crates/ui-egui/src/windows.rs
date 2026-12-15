@@ -31,6 +31,7 @@ pub fn show(app: &mut TextureCraftApp, ctx: &egui::Context) {
     #[cfg(target_arch = "wasm32")]
     export_mesh(app, ctx);
     crate::pbr_import::window(app, ctx);
+    crate::bake_running::show(app, ctx);
     unsaved(app, ctx);
     reset_ui(app, ctx);
     crate::named_layouts::show(app, ctx);
@@ -93,10 +94,13 @@ fn discard_replaced_prompt(app: &mut TextureCraftApp) {
     }
 }
 
-/// Hold `then` (quitting, opening or closing a project) behind the unsaved-changes dialog when
-/// the project has unsaved changes; false when it can go ahead now.
+/// Hold `then` (quitting, opening, creating or closing a project) behind the bake-running question, then the unsaved-changes one; false when it can go ahead now
 pub(crate) fn ask_to_save(app: &mut TextureCraftApp, then: crate::state::Unsaved) -> bool {
     discard_replaced_prompt(app);
+    if crate::bake_running::ask_to_stop(app, &then) {
+        return true;
+    }
+
     if app.session.modified {
         app.ui.windows.unsaved = Some(then);
     }
@@ -131,8 +135,7 @@ pub(crate) fn close_requested(app: &mut TextureCraftApp) -> bool {
     prompted
 }
 
-/// Quitting, opening or closing a project with unsaved changes asks whether to save them first
-/// (in the browser, Save downloads the project).
+/// Quitting, opening, creating or closing a project with unsaved changes asks whether to save them first (in the browser, Save downloads)
 fn unsaved(app: &mut TextureCraftApp, ctx: &egui::Context) {
     use crate::state::Unsaved;
 
@@ -155,7 +158,7 @@ fn unsaved(app: &mut TextureCraftApp, ctx: &egui::Context) {
     };
     dialog(ctx, UNSAVED_DIALOG_ID, tr("Unsaved Changes"), &mut open).show(ctx, |ui| {
         ui.label(question);
-        ui.add_space(8.0);
+        ui.add_space(DIALOG_BUTTON_GAP);
 
         // One row keeps the window to its contents; a bare right-to-left layout fills the screen height
         ui.horizontal(|ui| {
@@ -228,6 +231,13 @@ fn unsaved(app: &mut TextureCraftApp, ctx: &egui::Context) {
     }
 
     app.ui.windows.unsaved = None;
+    go_ahead(app, ctx, pending, discard_after_create);
+}
+
+/// Quit, open, create or close; `discard_after_create` re-marks the project modified if creating fails
+pub(crate) fn go_ahead(app: &mut TextureCraftApp, ctx: &egui::Context, pending: crate::state::Unsaved, discard_after_create: bool) {
+    use crate::state::Unsaved;
+
     match pending {
         Unsaved::Quit => app.close_after_quit_prompt(ctx),
         Unsaved::Command(id) => crate::menus::invoke(app, ctx, &id),
@@ -646,6 +656,10 @@ pub(crate) const ABOUT_DIALOG_ID: &str = "about";
 pub(crate) const RESET_UI_DIALOG_ID: &str = "reset_ui";
 /// The Unsaved Changes dialog, including the frame after it accepts Quit.
 pub(crate) const UNSAVED_DIALOG_ID: &str = "unsaved";
+
+/// Gap between a question dialog's text and its buttons
+pub(crate) const DIALOG_BUTTON_GAP: f32 = 8.0;
+
 /// Project Configuration's dialog id, whose Escape and Enter `menus::shortcuts` handles
 pub(crate) const PROJECT_CONFIG_DIALOG_ID: &str = "project_config";
 /// Import Resources' dialog id, whose Escape and Enter `menus::shortcuts` handles

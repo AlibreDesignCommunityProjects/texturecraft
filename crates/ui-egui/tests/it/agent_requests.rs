@@ -113,6 +113,31 @@ fn an_agent_keeps_the_project_with_unsaved_changes() {
     assert_eq!(handle_agent(app, &ctx, "command.run", &json!({"id": "file.close"}), &scope)["ok"], true);
 }
 
+#[test]
+fn an_agent_cannot_replace_the_project_while_a_bake_runs() {
+    let folder = TempDir::new("agent-baking");
+    let scope = scope(&folder);
+    let mut h = harness(false);
+    crate::close_unsaved::start_a_long_bake(&mut h);
+    let ctx = h.ctx.clone();
+    let app = h.state_mut();
+    let project = app.session.project_id;
+
+    for (method, params) in [
+        ("project.open", json!({"path": "other.tcraft"})),
+        ("mesh.import", json!({"path": "other.glb"})),
+        ("ui.menu.invoke", json!({"id": "file.close"})),
+        ("ui.menu.invoke", json!({"id": "project.new"})),
+        ("ui.menu.invoke", json!({"id": "project.sample"})),
+    ] {
+        let r = handle_agent(app, &ctx, method, &params, &scope);
+        assert!(r["error"].as_str().unwrap_or_default().contains("a bake is running"), "{method} {params}: {r}");
+    }
+
+    assert!(app.session.project_id == project && app.bake.is_some(), "the project and its bake stay");
+    app.cancel_bake();
+}
+
 /// An agent can't grant or keep its own permission: the consent (`connectAgents`) and the agent
 /// settings change only through Edit › Settings' OK, a person's click. Requests over the agent link
 /// that open the Settings window or patch the UI state leave them, and the saved file, as they were.

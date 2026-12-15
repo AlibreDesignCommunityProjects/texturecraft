@@ -641,7 +641,12 @@ empty one; `agent_folders` names them. In the window:
   `.delete`, `export.preset.save`, `.remove`, `project.template.save`). Nothing in the settings
   folder is opened or written, even when an agent folder holds it.
 - An agent doesn't replace or close a project with unsaved changes (`project_open`, `mesh_import`,
-  `file.close`, `project.new`, `project.sample`): it saves first, or asks the person.
+  `file.close`, `project.new`, `project.sample`): it saves first, or asks the person. While a bake
+  runs these are refused too, as is `command.run` of `file.open`, `file.new`, `file.close`,
+  `project.new` or `project.sample` on the `--control` channel: cancel the bake first
+  (`ui.bake.cancel`), or ask the person. The window asks the person the same before it quits or
+  replaces the project. An automatic rebake is not held for: it stops, and runs again the next
+  time its map is out of date in Baking mode.
 - Screenshots are downscaled to 2048 px a side, so a reply stays within the agent server's 8 MiB.
 
 TextureCraft writes no MCP client configuration: register `texturecraft-cli mcp` as below. The

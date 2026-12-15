@@ -28,6 +28,7 @@ pub mod bake_mode;
 mod bake_preset;
 pub mod bake_presets;
 mod bake_report;
+mod bake_running;
 mod bake_scene;
 pub mod baking_log;
 mod brush_pictures;
@@ -1178,6 +1179,16 @@ impl TextureCraftApp {
 
     /// Cancel the bake and restore the view. Keep applied sets and any eligible maps from the running set.
     pub fn cancel_bake(&mut self) {
+        self.end_canceled_bake(true);
+    }
+
+    /// Cancel the bake before the project is quit or replaced: the running set's maps are dropped, not stored and shown for nothing
+    pub(crate) fn cancel_bake_for_leaving(&mut self) {
+        self.end_canceled_bake(false);
+    }
+
+    /// Cancel the bake and restore the view; with `keep`, store the running set's eligible maps as one undo step
+    fn end_canceled_bake(&mut self, keep: bool) {
         let Some(job) = self.bake.take() else { return };
 
         let mut discarded = None;
@@ -1187,7 +1198,7 @@ impl TextureCraftApp {
             running.progress.cancel();
             let set_index = running.set_index;
 
-            if job.mesh_id != self.session.mesh_id {
+            if job.mesh_id != self.session.mesh_id || !keep {
                 discarded = Some(set_index);
             } else {
                 // Collect every map the worker sent, including those the preview never took

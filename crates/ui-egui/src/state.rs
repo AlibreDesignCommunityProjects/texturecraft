@@ -117,6 +117,9 @@ pub struct Windows {
     /// What waits on the unsaved-changes dialog: save, don't save or cancel.
     #[serde(skip)]
     pub unsaved: Option<Unsaved>,
+    /// What waits on the bake-running question: stop the bake or keep baking
+    #[serde(skip)]
+    pub bake_running: Option<Unsaved>,
     /// Window ▸ Reset UI is waiting for its answer.
     #[serde(skip)]
     pub confirm_reset_ui: bool,

@@ -75,6 +75,14 @@ pub(crate) fn poll(app: &mut TextureCraftApp, ctx: &egui::Context) {
     }
 }
 
+/// Stop a running rebake without asking, before quitting or replacing the project; it starts again when due, like one never tried
+pub(crate) fn stop(app: &mut TextureCraftApp) {
+    let Some(rebake) = app.bake.as_ref().and_then(|job| job.rebake) else { return };
+
+    app.cancel_bake();
+    app.auto_rebake.tried.retain(|tried| *tried != rebake);
+}
+
 /// Whether a mouse button is down in the main window or in one of the floating panels' own `windows`
 fn pointer_held(ctx: &egui::Context, windows: &[egui::ViewportId]) -> bool {
     ctx.input(|input| input.pointer.any_down()) || windows.iter().any(|window| ctx.input_for(*window, |input| input.pointer.any_down()))

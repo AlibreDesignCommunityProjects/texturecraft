@@ -129,3 +129,149 @@ fn the_dialog_fits_its_contents() {
     let dialog = h.ctx.memory(|m| m.area_rect(egui::Id::unique("unsaved"))).expect("the dialog is shown");
     assert!(dialog.height() < MAX_HEIGHT, "the dialog is {} px tall", dialog.height());
 }
+
+/// Start a bake of set 0 that runs for many frames: a large ambient occlusion map with many rays
+pub(crate) fn start_a_long_bake(h: &mut Harness<'_, TextureCraftApp>) {
+    let set = &mut h.state_mut().session.doc.project.texture_sets[0];
+    set.bake.common.resolution = texturecraft_engine::core::BakeResolution::R4096;
+    set.bake.maps.select([texturecraft_engine::core::BakedMap::AmbientOcclusion]);
+    set.bake.maps.ao.parameters.rays.rays = 256;
+    h.state_mut().ui.prefs.live_preview_baking = false;
+    h.state_mut().start_bake(vec![0]);
+    h.run_steps(2);
+    assert!(h.state().bake.is_some(), "the bake runs");
+}
+
+#[test]
+fn quitting_during_a_bake_asks_to_stop_it_before_the_unsaved_changes() {
+    let mut h = harness(true);
+    start_a_long_bake(&mut h);
+
+    request_close(&mut h);
+    assert!(sent(&h, &ViewportCommand::CancelClose), "the close waits for an answer");
+    h.run_steps(2);
+    assert_eq!(h.state().ui.windows.bake_running, Some(Unsaved::Quit));
+    assert!(h.state().ui.windows.unsaved.is_none(), "the unsaved question comes after");
+    assert!(h.get_by_label("Keep Baking").is_focused(), "Keep Baking is the default answer");
+
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    assert!(h.state().ui.windows.bake_running.is_none() && h.state().bake.is_some(), "Keep Baking leaves the bake running");
+
+    request_close(&mut h);
+    h.run_steps(2);
+    h.get_by_label("Stop Bake and Quit").click();
+    h.run_steps(2);
+    assert!(h.state().bake.is_none(), "the bake stopped");
+    assert_eq!(h.state().ui.windows.unsaved, Some(Unsaved::Quit), "then the unsaved question");
+}
+
+#[test]
+fn stopping_a_bake_to_quit_drops_its_finished_maps_instead_of_asking_to_save_them() {
+    let mut h = harness(false);
+    h.state_mut().session.doc.baked.clear();
+    let set = &mut h.state_mut().session.doc.project.texture_sets[0];
+    set.bake.common.resolution = texturecraft_engine::core::BakeResolution::R4096;
+    set.bake.maps.select([texturecraft_engine::core::BakedMap::Normal, texturecraft_engine::core::BakedMap::AmbientOcclusion]);
+    set.bake.maps.ao.parameters.rays.rays = 256;
+    h.state_mut().start_bake(vec![0]);
+
+    // The normal map finishes long before the ambient occlusion map
+    let started = std::time::Instant::now();
+    let maps_done = |h: &Harness<'_, TextureCraftApp>| {
+        h.state().bake.as_ref().and_then(|job| job.current.as_ref()).map_or(0, |running| running.maps_done.load(std::sync::atomic::Ordering::Relaxed))
+    };
+    while maps_done(&h) == 0 && started.elapsed() < std::time::Duration::from_secs(120) {
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(maps_done(&h) > 0 && h.state().bake.is_some(), "a map finished while the bake runs");
+
+    request_close(&mut h);
+    h.run_steps(2);
+    h.get_by_label("Stop Bake and Quit").click();
+    h.step();
+
+    assert!(sent(&h, &ViewportCommand::Close), "the window closes");
+    assert!(h.state().ui.windows.unsaved.is_none() && !h.state().session.modified, "the canceled maps are not a change to save");
+    assert!(h.state().session.doc.baked.values().all(|baked| baked.maps.is_empty()), "nothing was stored on the way out");
+}
+
+#[test]
+fn closing_the_project_during_a_bake_without_changes_asks_only_about_the_bake() {
+    let mut h = harness(false);
+    start_a_long_bake(&mut h);
+    let ctx = h.ctx.clone();
+
+    texturecraft_ui_egui::menus::invoke(h.state_mut(), &ctx, "file.close");
+    h.run_steps(3);
+    assert_eq!(h.state().ui.windows.bake_running, Some(Unsaved::Command("file.close".into())));
+    assert!(h.state().session.project_open, "the project stays until answered");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    assert!(h.state().session.project_open && h.state().bake.is_some(), "Escape keeps baking");
+
+    texturecraft_ui_egui::menus::invoke(h.state_mut(), &ctx, "file.close");
+    h.run_steps(3);
+    h.get_by_label("Stop Bake and Close").click();
+    h.run_steps(3);
+    assert!(!h.state().session.project_open, "Stop closes the project");
+    assert!(h.state().ui.windows.bake_running.is_none() && h.state().ui.windows.unsaved.is_none());
+}
+
+#[test]
+fn a_bake_ending_while_asked_lets_the_action_go_on() {
+    let mut h = harness(false);
+    start_a_long_bake(&mut h);
+    let ctx = h.ctx.clone();
+    texturecraft_ui_egui::menus::invoke(h.state_mut(), &ctx, "file.close");
+    h.run_steps(3);
+
+    h.state_mut().cancel_bake();
+    h.run_steps(3);
+    assert!(!h.state().session.project_open, "nothing holds the close any more");
+}
+
+#[test]
+fn the_control_channel_does_not_replace_the_project_during_a_bake() {
+    let mut h = harness(false);
+    start_a_long_bake(&mut h);
+    let ctx = h.ctx.clone();
+
+    let reply = texturecraft_ui_egui::control::handle(h.state_mut(), &ctx, "command.run", &serde_json::json!({"id": "project.sample"}));
+    assert!(reply["error"].as_str().is_some_and(|error| error.starts_with("a bake is running")), "{reply}");
+    assert!(h.state().bake.is_some(), "the bake goes on");
+    h.state_mut().cancel_bake();
+}
+
+/// Turn the running bake into an automatic rebake of set 0's ambient occlusion map
+fn make_it_a_rebake(h: &mut Harness<'_, TextureCraftApp>) {
+    let map = texturecraft_engine::core::BakedMap::AmbientOcclusion;
+    let source = h.state().session.bake_source(0, map).expect("set 0 has a bake source");
+    h.state_mut().bake.as_mut().expect("the bake runs").rebake = Some((0, map, source, None));
+}
+
+#[test]
+fn quitting_during_an_automatic_rebake_closes_without_asking() {
+    let mut h = harness(false);
+    start_a_long_bake(&mut h);
+    make_it_a_rebake(&mut h);
+
+    request_close(&mut h);
+    assert!(!sent(&h, &ViewportCommand::CancelClose), "nothing holds the close");
+    h.run_steps(2);
+    assert!(h.state().ui.windows.bake_running.is_none(), "no question");
+    assert!(h.state().bake.is_none(), "the rebake stopped");
+}
+
+#[test]
+fn the_control_channel_replaces_the_project_during_an_automatic_rebake() {
+    let mut h = harness(false);
+    start_a_long_bake(&mut h);
+    make_it_a_rebake(&mut h);
+    let ctx = h.ctx.clone();
+
+    let reply = texturecraft_ui_egui::control::handle(h.state_mut(), &ctx, "command.run", &serde_json::json!({"id": "project.sample"}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(h.state().bake.is_none(), "the rebake stopped");
+}

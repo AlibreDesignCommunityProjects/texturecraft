@@ -148,13 +148,13 @@ impl TextureCraftApp {
         FrameInput::new(root).commands(CommandInput::new().overrides(command_overrides())).host(Arc::clone(&self.framework_host)).app_modal(app_modal)
     }
 
-    /// Continue a Quit that the Unsaved Changes dialog accepted.
+    /// Continue a Quit that the bake-running or unsaved-changes question accepted
     pub(crate) fn close_after_quit_prompt(&mut self, ctx: &egui::Context) {
         self.confirmed_quit_project = Some(self.session.project_id);
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 
-    /// Hold a root close while a modal is open. Otherwise check for unsaved changes before quitting.
+    /// Hold a root close while a modal is open, else ask about a running bake or unsaved changes before quitting
     pub fn close_path(&mut self, ctx: &egui::Context) {
         let confirmed_quit = self.confirmed_quit_project.take() == Some(self.session.project_id);
 
@@ -164,7 +164,10 @@ impl TextureCraftApp {
             // Eframe returns Close on the next frame while egui still remembers the dismissed prompt
             let dismissed_quit_prompt = confirmed_quit
                 && self.ui.windows.unsaved.is_none()
-                && top_modal == Some(crate::held_dialogs::HeldDialogs::layer(crate::windows::UNSAVED_DIALOG_ID));
+                && self.ui.windows.bake_running.is_none()
+                && [crate::windows::UNSAVED_DIALOG_ID, crate::bake_running::DIALOG_ID]
+                    .into_iter()
+                    .any(|id| top_modal == Some(crate::held_dialogs::HeldDialogs::layer(id)));
             if (top_modal.is_some() && !dismissed_quit_prompt) || crate::windows::close_requested(self) { CloseDecision::Hold } else { CloseDecision::Close }
         });
     }
