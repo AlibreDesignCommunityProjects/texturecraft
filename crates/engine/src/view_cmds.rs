@@ -80,14 +80,30 @@ pub fn specs() -> Vec<CommandSpec> {
 
 pub(crate) fn edit_specs() -> Vec<CommandSpec> {
     vec![
-        cmd!("shader.undo", "Undo shader settings", [], None, "{}", |s| if s.shader_undo.is_empty() { Err("nothing to undo".into()) } else { Ok(()) }, |s, _| {
-            s.undo_shader()?;
-            Ok(json!(ShaderSettings::from(&s.doc.project.display)))
-        }),
-        cmd!("shader.redo", "Redo shader settings", [], None, "{}", |s| if s.shader_redo.is_empty() { Err("nothing to redo".into()) } else { Ok(()) }, |s, _| {
-            s.redo_shader()?;
-            Ok(json!(ShaderSettings::from(&s.doc.project.display)))
-        }),
+        cmd!(
+            "shader.undo",
+            "Undo shader settings",
+            [],
+            None,
+            "{}",
+            |s| if s.shader_undo.is_empty() { Err("nothing to undo".into()) } else { Ok(()) },
+            |s, _| {
+                s.undo_shader()?;
+                Ok(json!(ShaderSettings::from(&s.doc.project.display)))
+            }
+        ),
+        cmd!(
+            "shader.redo",
+            "Redo shader settings",
+            [],
+            None,
+            "{}",
+            |s| if s.shader_redo.is_empty() { Err("nothing to redo".into()) } else { Ok(()) },
+            |s, _| {
+                s.redo_shader()?;
+                Ok(json!(ShaderSettings::from(&s.doc.project.display)))
+            }
+        ),
         cmd!(
             "edit.undo",
             "Undo",

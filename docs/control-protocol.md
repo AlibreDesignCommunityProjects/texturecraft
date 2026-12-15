@@ -165,6 +165,9 @@ settings still load as stored. Restore Defaults applies to the current catalog e
 `edit.undo {steps?}` and `edit.redo {steps?}` go back or forward several steps at once (as far
 as the history reaches); `edit.history` lists the steps done and the undone ones, next first. Step names are English; a stroke is named by tool and layer (`Paint on Rust`,
 `Clone on Rust`, `Erase mask of Rust`).
+Document undo and redo keep the current shader and display settings. If undo removes the image
+used for lighting, the view switches to the default environment. `shader.undo` and `shader.redo`
+step through the built-in shader parameters changed by `display.set` and return those parameters.
 Any command takes `merge: true` to fold its edit into the previous undo step when that step has
 the same label: a drag that applies a value on every frame stays one step.
 

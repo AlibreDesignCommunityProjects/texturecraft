@@ -1460,7 +1460,9 @@ impl Session {
             self.doc.resources.iter().find(|(_, here)| Arc::ptr_eq(here, bytes)).map(|(here, _)| here.clone())
         };
         let display = &mut self.doc.project.display;
+        // Only a history step that removes the image should break the link to a future reimport
         if let Some(name) = display.environment_resource()
+            && other.resources.contains_key(name)
             && !self.doc.resources.contains_key(name)
         {
             display.environment = renamed(name).map_or_else(
@@ -1469,11 +1471,8 @@ impl Session {
             );
         }
 
-        let renames: Vec<(String, String)> = names
-            .into_iter()
-            .filter(|name| !self.doc.resources.contains_key(name))
-            .filter_map(|name| renamed(&name).map(|to| (name, to)))
-            .collect();
+        let renames: Vec<(String, String)> =
+            names.into_iter().filter(|name| !self.doc.resources.contains_key(name)).filter_map(|name| renamed(&name).map(|to| (name, to))).collect();
 
         for (name, to) in renames {
             for tool_image in self.tool_images_mut().filter(|tool_image| **tool_image == name) {

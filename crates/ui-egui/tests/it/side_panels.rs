@@ -385,8 +385,9 @@ fn keyboard_toggles_ior_reflectance_only_in_metallic_roughness() {
 #[test]
 fn shader_buttons_undo_and_redo_a_whole_slider_drag() {
     let mut harness = app();
-    harness.state_mut().ui.dock.focus(Panel::Shader);
-    harness.run_steps(STARTUP_FRAMES);
+    click_rail(&mut harness, "Shader Settings");
+    harness.get_by_label("Index of refraction").scroll_to_me();
+    harness.run_steps(SETTLE_FRAMES);
     let original = harness.state().session.doc.project.display.ior;
     let label = harness.get_by_label("Index of refraction").rect();
     let track = |offset| egui::pos2(label.left() + offset, label.bottom() + 10.0);
@@ -400,7 +401,7 @@ fn shader_buttons_undo_and_redo_a_whole_slider_drag() {
     harness.drop_at(track(150.0));
     harness.run_steps(SETTLE_FRAMES);
     let dragged = harness.state().session.doc.project.display.ior;
-    assert_ne!(dragged, original);
+    assert_ne!(dragged, original, "drag under {label:?}");
 
     let undo = harness.get_by_role_and_label(Role::Button, "Undo");
     assert!(!undo.accesskit_node().is_disabled());

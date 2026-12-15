@@ -231,6 +231,12 @@ fn reimporting_the_selected_environment_relights_the_composite() {
 
     execute(&mut session, "resource.remove", &json!({"name": name})).unwrap();
     let fallback = sample(&mut session);
+
+    // Undoing an unrelated layer keeps the missing image reference available for reimport
+    execute(&mut session, "layer.add.paint", &json!({})).unwrap();
+    session.undo().unwrap();
+    assert_eq!(session.doc.project.display.environment_resource(), Some(name.as_str()));
+
     let replacement = session.import_resource_bytes("lighting.png", image_bytes([0, 255, 0])).unwrap();
     let green = sample(&mut session);
 
