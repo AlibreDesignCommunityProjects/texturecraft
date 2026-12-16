@@ -1167,6 +1167,11 @@ pub(crate) mod tests {
 
         std::fs::create_dir_all(&directory).unwrap();
         let checker = |harness: &mut egui_kittest::Harness<'_, TextureCraftApp>, layer: LayerId| {
+            // A planar fill must be placed before it reads a pattern
+            if matches!(projection(harness, layer), Projection::Planar { .. }) {
+                harness.state_mut().run("layer.decal.set", json!({"layer": layer.0})).unwrap();
+            }
+
             let fields =
                 json!({"layer": layer.0, "channel": "baseColor", "procedural": "Checker", "scale": 4, "low": [0.2, 0.2, 0.2], "high": [0.6, 0.6, 0.6]});
             harness.state_mut().run("layer.fill.set", fields).unwrap();
@@ -1174,6 +1179,7 @@ pub(crate) mod tests {
         };
         let (mut harness, layer) = fill_app_rendered(json!({"projection": "planar", "scale": 3}), true);
         checker(&mut harness, layer);
+        show_handles(&mut harness, GizmoMode::Scale);
         harness.run_steps(4);
         let planar = gizmo(&harness);
         harness.hover_at(planar.sides[1]);
@@ -1211,6 +1217,7 @@ pub(crate) mod tests {
         // Mid drag: the panel's 3D projection settings and the preview square hold the frame the gizmo is dragging
         let (mut harness, layer) = fill_app_rendered(json!({"projection": "planar", "scale": 3}), true);
         checker(&mut harness, layer);
+        show_handles(&mut harness, GizmoMode::Scale);
         harness.run_steps(4);
         let held = gizmo(&harness);
         let (from, to) = (held.sides[0], held.center + (held.sides[0] - held.center) * 0.6 + vec2(30.0, 0.0));
@@ -1228,6 +1235,7 @@ pub(crate) mod tests {
 
         let (mut harness, layer) = fill_app_rendered(json!({"projection": "spherical"}), true);
         checker(&mut harness, layer);
+        show_handles(&mut harness, GizmoMode::Scale);
         harness.run_steps(4);
         let round = crate::round_gizmo::RoundGizmo::of(harness.state(), harness.state().viewport_rect).unwrap();
         let dot = round.sizes.iter().find(|size| size.axes == [true; 3]).expect("the even-scale dot").at;
@@ -1246,6 +1254,7 @@ pub(crate) mod tests {
         for kind in ["triplanar", "spherical", "cylindrical"] {
             let (mut harness, layer) = fill_app_rendered(json!({"projection": kind}), true);
             checker(&mut harness, layer);
+            show_handles(&mut harness, if kind == "triplanar" { GizmoMode::Rotate } else { GizmoMode::Scale });
             harness.run_steps(4);
             let round = crate::round_gizmo::RoundGizmo::of(harness.state(), harness.state().viewport_rect).unwrap();
             let size_at = |axes: [bool; 3]| round.sizes.iter().find(|size| size.axes == axes).expect("the size handle").at;
