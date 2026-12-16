@@ -57,7 +57,7 @@ fn blend_layer(project: &mut Project, ts: usize, channels: &[Channel], material:
     let mut effect = Effect::new(project.alloc_id(), EffectKind::Material(surface));
     effect.name = material.label.to_owned();
     layer.content_effects.push(effect);
-    project.insert_layer(ts, layer, None, false)
+    Ok(project.insert_layer(ts, layer, None, false)?)
 }
 
 fn blend_materials(session: &mut Session, params: &Value) -> Result<Value> {
