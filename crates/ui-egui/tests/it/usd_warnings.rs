@@ -64,6 +64,40 @@ fn usd_warnings_are_announced_once_and_can_be_dismissed_or_opened_in_the_log() {
 }
 
 #[test]
+fn usd_warnings_open_log_restores_full_details_after_general_is_cleared() {
+    use texturecraft_engine::log::USD_SOURCE;
+    use texturecraft_ui_egui::docking::Panel;
+
+    let mut scene = TRIANGLE.to_owned();
+    for index in 0..40 {
+        scene.push_str(&format!("def Mesh \"Skipped{index}\" {{}}\n"));
+    }
+    let session = Session::from_mesh_bytes("many.usda", scene.as_bytes(), 128, "scene").unwrap();
+    let warnings = |s: &Session| s.log.iter().filter(|e| e.source == USD_SOURCE).map(|e| e.message.clone()).collect::<Vec<_>>();
+    let original = warnings(&session);
+    assert_eq!(original.len(), 40);
+    let mut h = harness(session);
+    let preview = h.get(by().label_contains(TITLE));
+    assert!(!preview.accesskit_node().value().unwrap().contains(original.last().unwrap().as_str()));
+
+    h.state_mut().session.log.info("Importer", "Clear this line too");
+    h.state_mut().ui.dock.focus(Panel::Log);
+    h.run_steps(5);
+    // The status bar repeats the last line below the log
+    h.get_all_by_label("[Importer] Clear this line too").min_by(|a, b| a.rect().top().total_cmp(&b.rect().top())).unwrap().click_secondary();
+    h.run_steps(4);
+    h.get_by_label("Clear").click();
+    h.run_steps(4);
+    assert!(warnings(&h.state().session).is_empty());
+
+    h.get_by_label("Open Log").click();
+    h.run_steps(4);
+    assert_eq!(warnings(&h.state().session), original);
+    assert!(!h.state().session.log.iter().any(|entry| entry.contains("Clear this line too")));
+    assert!(h.query(by().label_contains(TITLE)).is_none());
+}
+
+#[test]
 fn usd_warnings_follow_the_stored_mesh_and_leave_with_it() {
     let scene = format!("{TRIANGLE}{OMITTED}");
     let session = Session::from_mesh_bytes("scene.USD", scene.as_bytes(), 128, "scene").unwrap();

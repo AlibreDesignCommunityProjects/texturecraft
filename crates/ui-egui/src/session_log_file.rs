@@ -149,6 +149,28 @@ mod tests {
     }
 
     #[test]
+    fn usd_warnings_keep_scene_names_out_of_the_run_log_and_export() {
+        let mut file = temp_log();
+        let mut log = SessionLog::new();
+        log.warn(texturecraft_engine::log::USD_SOURCE, "Missing /PrivateChair\n/PrivateTable");
+        log.warn("Importer", "Other warning");
+        file.sync(1, &log).unwrap();
+        let mut next = SessionLog::new();
+        next.info("UI", "Next project");
+        file.sync(2, &next).unwrap();
+
+        let run = file.text().unwrap();
+        assert!(run.contains("Next project"));
+        for text in [run, crate::windows::log_text(log.entries())] {
+            assert!(text.contains("WARN") && text.contains(texturecraft_engine::log::USD_SOURCE));
+            assert!(text.contains("Other warning"));
+            assert!(!text.contains("PrivateChair") && !text.contains("PrivateTable"));
+        }
+        assert!(log[0].contains("PrivateChair") && log[0].contains("PrivateTable"));
+        remove_log(file);
+    }
+
+    #[test]
     fn removing_the_tail_does_not_hide_an_earlier_timestamp_append() {
         let mut file = temp_log();
         let mut pending = SessionLog::new();
