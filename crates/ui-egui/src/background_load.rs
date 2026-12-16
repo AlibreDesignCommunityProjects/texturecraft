@@ -330,6 +330,34 @@ mod tests {
     }
 
     #[test]
+    fn a_window_close_keeps_unsaved_edits_when_a_load_is_ready() {
+        let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut h = harness();
+        let original_name = h.state().session.doc.project.name.clone();
+        let original_id = h.state().session.project_id;
+        let edited_name = "Unsaved edit";
+        h.state_mut().run("project.rename", json!({ "name": edited_name })).unwrap();
+        let worker = start_held_load(&mut h, open_after());
+        let loaded = new_wall();
+        let loaded_mesh = std::sync::Arc::downgrade(&loaded.mesh);
+
+        h.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+        worker.send(Ok(loaded)).unwrap();
+        h.step();
+        h.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().events.clear();
+
+        assert_eq!(h.state().session.project_id, original_id, "the close must keep the project with unsaved edits");
+        assert_eq!(h.state().session.doc.project.name, edited_name);
+        assert!(h.state().session.modified);
+        assert_eq!(h.state().ui.windows.unsaved, Some(crate::state::Unsaved::Quit));
+        assert!(h.output().viewport_output[&egui::ViewportId::ROOT].commands.contains(&egui::ViewportCommand::CancelClose));
+        assert!(loaded_mesh.upgrade().is_none(), "the ready result must release its mesh");
+
+        h.state_mut().session.undo().unwrap();
+        assert_eq!(h.state().session.doc.project.name, original_name);
+    }
+
+    #[test]
     fn commands_and_a_second_load_wait_while_a_project_loads() {
         let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut h = harness();

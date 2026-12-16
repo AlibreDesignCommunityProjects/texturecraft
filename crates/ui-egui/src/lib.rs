@@ -104,6 +104,7 @@ mod levels_display;
 mod levels_editor;
 mod levels_handle;
 mod levels_properties;
+mod levels_tab_choices;
 mod library_theme;
 mod line_snap;
 mod list_action;
@@ -381,6 +382,7 @@ pub struct TextureCraftApp {
     link_imports: Vec<link_import::LinkImport>,
     pub thumbs: thumbs::Thumbs,
     histograms: histogram_cache::Histograms,
+    levels_tabs: levels_tab_choices::LevelsTabChoices,
     /// The Layers panel's thumbnails and folded groups.
     pub layer_panel: layer_panel::LayerPanel,
     /// The Mesh Map Bakers rows' thumbnails
@@ -626,6 +628,7 @@ impl TextureCraftApp {
             link_imports: Vec::new(),
             thumbs: thumbs::Thumbs::with_activity(activity),
             histograms: Default::default(),
+            levels_tabs: Default::default(),
             layer_panel: layer_panel::LayerPanel::default(),
             bake_map_thumbnails: bake_mode::MapThumbnails::default(),
             live_preview: bake_mode::LivePreview::default(),
@@ -740,7 +743,7 @@ impl TextureCraftApp {
 
         #[cfg(not(target_arch = "wasm32"))]
         {
-            // The first window of the process fixes it; a new folder applies on restart
+            // The first window fixes the data folder until restart
             let _ = DATA_FOLDER.set(data_folder(&app.ui.prefs.data_folder));
             app.samples_folder = user_dir(sample_project::SAMPLES_FOLDER);
             app.session.autosave_dir = Some(user_dir(autosave_name::AUTOSAVE_DIR));
@@ -1669,6 +1672,7 @@ impl eframe::App for TextureCraftApp {
         }
 
         self.properties_scroll.sync(&self.session);
+        self.levels_tabs.sync(&self.session);
 
         // The library shelf rescans when the window comes back (MaterialCraft may have sent a material)
         let focused = ctx.input(|input| input.viewport().focused).unwrap_or(true);
@@ -1691,8 +1695,11 @@ impl eframe::App for TextureCraftApp {
         {
             self.poll_save(ctx);
 
+            // Cancel before polling so the close decision sees the original project
             if self.loading()
-                && (crate::framework::take_window_cancel(ctx) || ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)))
+                && (crate::framework::take_window_cancel(ctx)
+                    || ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+                    || ctx.input(|input| input.viewport().close_requested()))
             {
                 self.cancel_load();
                 ctx.request_repaint();
