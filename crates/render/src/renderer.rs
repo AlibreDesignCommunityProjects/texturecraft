@@ -81,10 +81,10 @@ pub(crate) fn camera_yaw(camera: &OrbitCamera) -> f32 {
 const SOLO_LIT_LAST_CHANNEL: u32 = 4;
 
 /// Bloom pyramid levels (1/2 .. 1/32 resolution).
-const BLOOM_LEVELS: u32 = 5;
+pub(crate) const BLOOM_LEVELS: usize = 5;
 /// Bright-pass threshold on the exposed scene value, and the glow gain at strength 1.
-const BLOOM_THRESHOLD: f32 = 1.0;
-const BLOOM_GAIN: f32 = 0.15;
+pub(crate) const BLOOM_THRESHOLD: f32 = 1.0;
+pub(crate) const BLOOM_GAIN: f32 = 0.15;
 /// Frames averaged by idle accumulation (temporal anti-aliasing).
 pub const TAA_SAMPLES: u32 = 16;
 /// Largest depth of field blur radius, as a fraction of the view height.

@@ -54,6 +54,32 @@ fn a_failed_cpu_resize_cannot_save_the_previous_frame() {
     assert_eq!(app.render.texture.as_ref().map(egui::TextureHandle::id), Some(texture_id));
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn post_effect_edit_retries_a_failed_cpu_start() {
+    let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let harness = egui_kittest::Harness::builder()
+        .with_context_setup(crate::framework::install_headless)
+        .build_eframe(|context| crate::TextureCraftApp::new(context, session()));
+    let context = harness.ctx.clone();
+    let mut app = harness.into_state();
+    let oversized = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::splat(u32::MAX as f32));
+    let draw = |app: &mut crate::TextureCraftApp| {
+        context.run_ui(Default::default(), |ui| super::show_cpu(app, ui, oversized)).drop_without_applying_deltas();
+    };
+    draw(&mut app);
+    let previous_error = "previous render failure";
+    app.render.cpu_error.as_mut().unwrap().1 = previous_error.into();
+
+    draw(&mut app);
+    assert_eq!(app.render.cpu_error.as_ref().unwrap().1, previous_error, "an unchanged request does not retry a failed allocation");
+
+    texturecraft_engine::execute(&mut app.session, "display.set", &serde_json::json!({"postEffects": true, "vignette": 1.0})).unwrap();
+    draw(&mut app);
+
+    assert!(app.render.cpu_error.as_ref().unwrap().1.contains("Not enough memory"), "the changed settings try to start the render again");
+}
+
 /// Leaving Rendering mode after its first allocation fails permits another attempt.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
@@ -91,6 +117,88 @@ fn saving_a_cpu_frame_twice_preserves_its_pixels() {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn post_effect_edits_update_the_finished_cpu_render_and_saved_pixels() {
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let harness = egui_kittest::Harness::builder()
+        .with_context_setup(crate::framework::install_headless)
+        .build_eframe(|context| crate::TextureCraftApp::new(context, session()));
+    let context = harness.ctx.clone();
+    let mut app = harness.into_state();
+    app.ui.render.max_samples = 2;
+    app.ui.render.denoise = true;
+    let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(48.0, 32.0));
+    let frame = |app: &mut crate::TextureCraftApp| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let effects = super::display(app).effects;
+        loop {
+            context.run_ui(Default::default(), |ui| super::show_cpu(app, ui, rect)).drop_without_applying_deltas();
+            assert!(app.render.cpu_error.is_none(), "{:?}", app.render.cpu_error);
+            if app.render.samples == 2 && app.render.shown_effects == Some(effects) {
+                break;
+            }
+
+            assert!(Instant::now() < deadline, "the requested CPU frame never arrived");
+            std::thread::yield_now();
+        }
+    };
+    frame(&mut app);
+    let job = app.render.job.as_ref().unwrap().latest.clone();
+    let elapsed = app.render.elapsed;
+    let baseline = app.render.shown.as_ref().unwrap().2.clone();
+    let inject_failure = |effects| {
+        *job.lock().unwrap() = Some(Err(super::FrameError::resolving(effects, "injected resolve allocation failure".into())));
+    };
+    let disabled = super::display(&app).effects;
+
+    inject_failure(disabled);
+    context.run_ui(Default::default(), |ui| super::show_cpu(&mut app, ui, rect)).drop_without_applying_deltas();
+    assert!(app.render.effect_error(disabled).is_some(), "even the default resolve can fail recoverably");
+    assert!(Arc::ptr_eq(&job, &app.render.job.as_ref().unwrap().latest), "a default resolve failure must keep the finished render");
+
+    context.enable_accesskit();
+    let status = context.run_ui(Default::default(), |ui| super::overlay(&mut app, ui, rect, false));
+    let announcement = status.platform_output.accesskit_update.as_ref().unwrap().nodes.iter().any(|(_, node)| {
+        node.value().is_some_and(|value| value.contains("injected resolve allocation failure")) && node.live() == Some(egui::accesskit::Live::Polite)
+    });
+    status.drop_without_applying_deltas();
+    assert!(announcement, "the CPU resolve error is announced away from focus");
+
+    texturecraft_engine::execute(&mut app.session, "display.set", &serde_json::json!({"postEffects": true, "vignette": 1.0})).unwrap();
+    frame(&mut app);
+
+    assert!(Arc::ptr_eq(&job, &app.render.job.as_ref().unwrap().latest), "an effect edit preserves the job and its samples");
+    assert_eq!(app.render.elapsed, elapsed);
+    let shown = &app.render.shown.as_ref().unwrap().2;
+    assert!(shown[0] < baseline[0], "the completed render's corners get darker");
+    let png = app.render.encode_shown_png().unwrap();
+    assert_eq!(craft_image_codecs::decode(&png).unwrap().to_rgba8(), app.render.shown.as_ref().unwrap().2);
+
+    let failed = super::display(&app).effects;
+    inject_failure(failed);
+    context.run_ui(Default::default(), |ui| super::show_cpu(&mut app, ui, rect)).drop_without_applying_deltas();
+    assert!(app.render.effect_error(failed).is_some());
+    assert!(Arc::ptr_eq(&job, &app.render.job.as_ref().unwrap().latest), "a post-processing failure must keep the finished render");
+
+    texturecraft_engine::execute(&mut app.session, "display.set", &serde_json::json!({"postEffects": false})).unwrap();
+    frame(&mut app);
+    assert_eq!(app.render.shown.as_ref().unwrap().2, baseline);
+    let current = super::display(&app).effects;
+    assert!(app.render.effect_error(current).is_none());
+    assert!(app.render.effect_error(failed).is_some(), "a round trip to failed settings can reveal the failure even if native requests coalesce");
+    assert!(Arc::ptr_eq(&job, &app.render.job.as_ref().unwrap().latest), "changing effects recovers without tracing again");
+
+    inject_failure(failed);
+    context.run_ui(Default::default(), |ui| super::show_cpu(&mut app, ui, rect)).drop_without_applying_deltas();
+    assert!(app.render.effect_error(current).is_none(), "a late failure cannot invalidate the frame for new settings");
+    assert!(app.render.effect_error(failed).is_some(), "a late failure remains associated with the settings that produced it");
+    assert_eq!(app.render.shown.as_ref().unwrap().2, baseline);
+}
+
 /// A cached environment identifies its source without retaining deleted pixels.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
@@ -98,7 +206,7 @@ fn environment_cache_retains_source_identity_until_replaced() {
     use std::sync::Arc;
     use texturecraft_engine::compose::ImageRes;
 
-    // The harness draws once; parallel translation tests must not change its language mid-frame
+    // Hold the language stable during the harness's initial frame
     let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut app = egui_kittest::Harness::builder()
         .with_context_setup(crate::framework::install_headless)
@@ -168,7 +276,8 @@ fn gpu_app() -> Option<crate::TextureCraftApp> {
     }
 
     eprintln!("GPU lifecycle test adapter: {} ({:?})", adapter.name, adapter.backend);
-    // The harness draws once; parallel translation tests must not change its language mid-frame
+
+    // Hold the language stable during the harness's initial frame
     let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut app = egui_kittest::Harness::builder()
         .with_size(egui::vec2(800.0, 600.0))
@@ -190,6 +299,86 @@ fn draw_gpu(app: &mut crate::TextureCraftApp, context: &egui::Context, time: f64
     context.run_ui(egui::RawInput { time: Some(time), ..Default::default() }, |ui| {
         assert!(super::show_gpu(app, ui, egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(128.0, 96.0))));
     })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn report_gpu_error(app: &crate::TextureCraftApp, error: &str) {
+    let effects = super::display(app).effects;
+    app.render.gpu.as_ref().unwrap().status.lock().unwrap().error = Some((effects, error.into()));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn post_effect_edit_keeps_the_first_samples_after_displacement_preparation() {
+    let Some(mut app) = gpu_app() else { return };
+    let context = egui::Context::default();
+    app.session.doc.project.display.displacement = true;
+    texturecraft_engine::execute(&mut app.session, "layer.add.fill", &serde_json::json!({"height": 0.8})).unwrap();
+    let previous_revision = app.session.caches[0].revision;
+
+    // The last height tile changes the composite revision in the frame that starts tracing
+    for _ in 0..64 {
+        draw_gpu(&mut app, &context, 0.0).drop_without_applying_deltas();
+        if app.render.gpu.is_some() {
+            break;
+        }
+    }
+
+    assert_ne!(app.session.caches[0].revision, previous_revision);
+    let view = app.render.gpu.as_ref().unwrap();
+    view.status.lock().unwrap().samples = 1;
+
+    texturecraft_engine::execute(&mut app.session, "display.set", &serde_json::json!({"postEffects": true, "vignette": 1.0})).unwrap();
+    draw_gpu(&mut app, &context, 0.01).drop_without_applying_deltas();
+
+    assert_eq!(app.render.samples, 1, "an effect edit must retain the first sample of the prepared geometry");
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn post_effect_edits_update_the_finished_gpu_render_and_readback() {
+    let Some(mut app) = gpu_app() else { return };
+    let context = egui::Context::default();
+    let render = app.render_state.clone().unwrap();
+    let draw = |app: &mut crate::TextureCraftApp, time| {
+        let output = draw_gpu(app, &context, time);
+        let screen = super::ScreenDescriptor { size_in_pixels: [128, 96], pixels_per_point: output.pixels_per_point };
+        let jobs = context.tessellate(output.shapes, output.pixels_per_point);
+        let mut encoder = render.device.create_command_encoder(&Default::default());
+        let commands = render.renderer.write().update_buffers(&render.device, &render.queue, &mut encoder, &jobs, &screen);
+        render.queue.submit(commands.into_iter().chain([encoder.finish()]));
+    };
+    let trace_work = || {
+        let renderer = render.renderer.read();
+        let trace = renderer.callback_resources.get::<super::TraceState>().unwrap();
+        (trace.resets, trace.sampling_passes)
+    };
+    app.ui.render.max_samples = 1;
+    app.ui.render.denoise = true;
+    draw_gpu(&mut app, &context, 0.0).drop_without_applying_deltas();
+    draw(&mut app, MOTION_SETTLE_S + 0.1);
+    let before_edit = trace_work();
+    assert_eq!(before_edit, (1, 1), "the initial callback resets and traces");
+    let view = app.render.gpu.as_ref().unwrap();
+    assert_eq!(view.status.lock().unwrap().samples, 1);
+    let (_, _, before) = super::Readback::blocking(&render.device, &render.queue, &view.out).unwrap();
+    let key = view.key.clone();
+    *view.read.lock().unwrap() = super::Read::Wanted;
+
+    texturecraft_engine::execute(&mut app.session, "display.set", &serde_json::json!({"postEffects": true, "vignette": 1.0})).unwrap();
+    draw(&mut app, MOTION_SETTLE_S + 0.2);
+
+    let view = app.render.gpu.as_ref().unwrap();
+    assert_eq!(view.key, key, "effect edits keep the accumulation");
+    assert_eq!(app.render.samples, 1, "there is no frame at zero samples");
+    assert_eq!(trace_work(), before_edit, "the edited callback neither resets nor traces again");
+    let (_, _, shown) = super::Readback::blocking(&render.device, &render.queue, &view.out).unwrap();
+    assert!(shown[0] < before[0], "effect edits refresh the output texture after sampling ends");
+    let read = view.read.lock().unwrap();
+    let super::Read::Copied(readback) = &*read else { panic!("Save render did not copy the updated texture") };
+    readback.map();
+    render.device.poll(texturecraft_render::wgpu::PollType::Wait { submission_index: None, timeout: None }).unwrap();
+    assert_eq!(readback.take().flatten().unwrap().2, shown);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -234,7 +423,7 @@ fn a_gpu_trace_error_is_shown_without_a_cpu_render() {
     let context = egui::Context::default();
     draw_gpu(&mut app, &context, 0.0).drop_without_applying_deltas();
     let error = "The GPU reported an error in GPU path tracing: a test";
-    app.render.gpu.as_ref().unwrap().status.lock().unwrap().error = Some(error.into());
+    report_gpu_error(&app, error);
 
     for frame in 1..=2 {
         draw_gpu(&mut app, &context, f64::from(frame) * 0.01).drop_without_applying_deltas();
@@ -242,6 +431,26 @@ fn a_gpu_trace_error_is_shown_without_a_cpu_render() {
         assert_eq!(app.render.gpu_failure.as_ref().map(|(_, shown)| shown.as_str()), Some(error));
     }
     assert!(app.toasts.iter().any(|toast| toast.text.contains(error)));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn post_effect_edit_retries_a_failed_gpu_render() {
+    let Some(mut app) = gpu_app() else { return };
+
+    let context = egui::Context::default();
+    draw_gpu(&mut app, &context, 0.0).drop_without_applying_deltas();
+    let error = "The GPU reported an error in GPU path tracing: a test";
+    report_gpu_error(&app, error);
+    draw_gpu(&mut app, &context, 0.01).drop_without_applying_deltas();
+    assert!(app.render.gpu_failure.is_some());
+
+    texturecraft_engine::execute(&mut app.session, "display.set", &serde_json::json!({"postEffects": true, "vignette": 1.0})).unwrap();
+    let output = draw_gpu(&mut app, &context, 0.02);
+    let jobs = context.tessellate(output.shapes, output.pixels_per_point);
+
+    assert!(app.render.gpu_failure.is_none(), "the changed settings can render after a failure");
+    assert!(jobs.iter().any(|job| matches!(job.primitive, egui::epaint::Primitive::Callback(_))), "the failed render gets a new tracing callback");
 }
 
 /// After a GPU error the retained image can still be saved: the save reads it back although
@@ -254,7 +463,7 @@ fn a_failed_gpu_render_still_reads_its_image_back_for_saving() {
     let context = egui::Context::default();
     draw_gpu(&mut app, &context, 0.0).drop_without_applying_deltas();
     let error = "The GPU reported an error in GPU path tracing: a test";
-    app.render.gpu.as_ref().unwrap().status.lock().unwrap().error = Some(error.into());
+    report_gpu_error(&app, error);
     draw_gpu(&mut app, &context, 0.01).drop_without_applying_deltas();
     assert!(app.render.gpu_failure.is_some());
 
@@ -282,7 +491,7 @@ fn a_failed_render_saves_the_image_it_shows() {
     let view = app.render.gpu.as_ref().unwrap();
     assert!(view.held.is_some() && (view.out.width(), view.out.height()) != retained);
     let error = "The GPU reported an error in GPU path tracing: a test";
-    view.status.lock().unwrap().error = Some(error.into());
+    report_gpu_error(&app, error);
     draw_gpu(&mut app, &context, MOTION_SETTLE_S + 0.11).drop_without_applying_deltas();
     assert!(app.render.gpu_failure.is_some());
 
@@ -315,7 +524,7 @@ fn a_gpu_trace_error_of_a_previous_scene_is_discarded() {
     let context = egui::Context::default();
     draw_gpu(&mut app, &context, 0.0).drop_without_applying_deltas();
     let error = "The GPU reported an error in GPU path tracing: a test";
-    app.render.gpu.as_ref().unwrap().status.lock().unwrap().error = Some(error.into());
+    report_gpu_error(&app, error);
 
     // The scene changes before the next frame reads the error
     texturecraft_engine::execute(&mut app.session, "textureSet.settings", &serde_json::json!({"heightStrength": 5.0})).unwrap();
