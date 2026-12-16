@@ -71,7 +71,8 @@ pub(crate) fn layers(app: &mut TextureCraftApp, ui: &mut Ui) {
         app.layer_panel.expanded_effects = None;
     }
 
-    egui::ScrollArea::vertical().id_salt("layers_scroll").auto_shrink([false, false]).show(ui, |ui| {
+    let scroll = egui::ScrollArea::vertical().id_salt("layers_scroll").auto_shrink([false, false]);
+    scroll.show_viewport(ui, |ui, viewport| {
         let mut count = 0;
         for id in stack {
             layer_tree(app, ui, id, 0, &mut count);
@@ -103,11 +104,48 @@ pub(crate) fn layers(app: &mut TextureCraftApp, ui: &mut Ui) {
             ui.painter().line_segment([rect.left_top(), rect.right_top()], Stroke::new(DROP_STROKE, tokens.accent));
             crate::shelf_drag_ghost::accept(ui.ctx());
         }
+        scroll_layer_drag(ui, viewport);
     });
     if ui.ui_contains_pointer() {
         let pass = ui.ctx().cumulative_pass_nr_for(egui::ViewportId::ROOT);
         app.layer_panel.hovered_pass = Some(pass);
         select_all_layers(app, pass);
+    }
+}
+
+/// Move rows under a held drop, leaving the toolbar and the neighbouring panels alone
+fn scroll_layer_drag(ui: &Ui, viewport: Rect) {
+    const EDGE_POINTS: f32 = 36.0;
+    const POINTS_PER_SECOND: f32 = 640.0;
+    const MAX_FRAME_SECONDS: f32 = 0.05;
+
+    let ctx = ui.ctx();
+    let (held, pointer, dt) = ui.input(|input| (input.pointer.primary_down(), input.pointer.hover_pos(), input.stable_dt));
+    let Some(pointer) = pointer else { return };
+    let clip = ui.clip_rect();
+    if !held || !ui.is_enabled() || !ui.rect_contains_pointer(clip) {
+        return;
+    }
+    if !egui::DragAndDrop::has_payload_of_type::<u64>(ctx)
+        && !egui::DragAndDrop::has_payload_of_type::<EffectDrag>(ctx)
+        && !egui::DragAndDrop::has_payload_of_type::<ShelfDrag>(ctx)
+    {
+        return;
+    }
+
+    // Keep a quiet middle even in a short panel. Speed rises toward either edge
+    let edge = EDGE_POINTS.min(clip.height() / 3.0);
+    if edge <= 0.0 {
+        return;
+    }
+    let from_top = pointer.y - clip.top();
+    let from_bottom = clip.bottom() - pointer.y;
+    let speed = (1.0 - from_bottom / edge).max(0.0) - (1.0 - from_top / edge).max(0.0);
+    let offset = viewport.top();
+    let end = (ui.min_rect().height() - viewport.height()).max(0.0);
+    let next = (offset + speed * POINTS_PER_SECOND * dt.min(MAX_FRAME_SECONDS)).clamp(0.0, end);
+    if next != offset {
+        ui.scroll_with_delta_animation(vec2(0.0, offset - next), egui::style::ScrollAnimation::none());
     }
 }
 
