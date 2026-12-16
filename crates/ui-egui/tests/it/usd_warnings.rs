@@ -77,3 +77,21 @@ fn usd_warnings_follow_the_stored_mesh_and_leave_with_it() {
     h.run_steps(4);
     assert!(h.query(by().label_contains(TITLE)).is_none(), "generating UVs alone does not mean USD content was skipped");
 }
+
+#[test]
+fn usd_warnings_do_not_include_mixed_uv_diagnostics() {
+    let second = r#"def Mesh "Mapped" {
+    int[] faceVertexCounts = [3]
+    int[] faceVertexIndices = [0, 1, 2]
+    point3f[] points = [(2, 0, 0), (3, 0, 0), (2, 1, 0)]
+    texCoord2f[] primvars:st = [(0, 0), (1, 0), (0, 1)] (
+        interpolation = "vertex"
+    )
+}
+"#;
+    let scene = format!("{TRIANGLE}{second}");
+    let session = Session::from_mesh_bytes("mixed.usda", scene.as_bytes(), 128, "scene").unwrap();
+    assert!(session.log.iter().any(|entry| entry.message.contains("some polygons have no UVs")));
+    let h = harness(session);
+    assert!(h.query(by().label_contains(TITLE)).is_none());
+}
