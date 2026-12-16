@@ -341,9 +341,7 @@ impl Gizmo for FrameGizmo {
         }
 
         self.warp.is_some()
-            || (self.tools.mode == other.tools.mode
-                && self.tools.space == other.tools.space
-                && self.offers(FrameGrab::Place) == other.offers(FrameGrab::Place))
+            || (self.tools.mode == other.tools.mode && self.tools.space == other.tools.space && self.offers(FrameGrab::Place) == other.offers(FrameGrab::Place))
     }
 
     /// The command and params a drag of `grab` from `from` to `to` runs
