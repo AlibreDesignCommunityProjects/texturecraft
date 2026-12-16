@@ -7,7 +7,7 @@ use texturecraft_engine::Tool;
 
 use crate::TextureCraftApp;
 use crate::drawn_icon::DrawnIcon;
-use crate::frame_gizmo::warp_toolbar::{self, WarpTarget};
+use crate::frame_gizmo::warp_toolbar::{self, TransformTarget};
 use crate::i18n::{n_, tr};
 use crate::state::{Mode, ViewLayout};
 use crate::theme::{GUTTER, Tokens, card};
@@ -60,18 +60,18 @@ pub fn paint_bar(app: &mut TextureCraftApp, ui: &mut egui::Ui) {
                     return;
                 }
 
-                let warp_target = WarpTarget::of(app);
-                let tool_usable = warp_target.is_none() && app.session.tool_usable(app.session.tool.tool);
+                let transform_target = TransformTarget::of(app);
+                let tool_usable = transform_target.is_none() && app.session.tool_usable(app.session.tool.tool);
                 ui.add(egui::Separator::default().spacing(BAR_SEPARATOR_WIDTH));
                 if !scroll_views {
                     view_buttons(app, ui);
-                    if warp_target.is_some() || tool_usable {
+                    if transform_target.is_some() || tool_usable {
                         ui.add(egui::Separator::default().spacing(BAR_SEPARATOR_WIDTH));
                     }
                 }
 
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    scrolling_tool_controls(app, ui, &tokens, scroll_views, warp_target, tool_usable);
+                    scrolling_tool_controls(app, ui, &tokens, scroll_views, transform_target, tool_usable);
                 });
             });
         });
@@ -207,7 +207,7 @@ fn scrolling_tool_controls(
     ui: &mut egui::Ui,
     tokens: &Tokens,
     scroll_views: bool,
-    warp_target: Option<WarpTarget>,
+    transform_target: Option<TransformTarget>,
     tool_usable: bool,
 ) {
     let button_size = ui.spacing().interact_size.y;
@@ -235,14 +235,14 @@ fn scrolling_tool_controls(
             scroll_area.show(ui, |ui| {
                 ui.scroll_with_delta(vec2(scroll_delta, 0.0));
                 ui.horizontal_centered(|ui| {
-                    if let Some(target) = warp_target {
+                    if let Some(target) = transform_target {
                         warp_toolbar::controls(app, ui, target);
                     } else if tool_usable {
                         tool_controls(app, ui, tokens);
                     }
 
                     if scroll_views {
-                        if warp_target.is_some() || tool_usable {
+                        if transform_target.is_some() || tool_usable {
                             ui.add(egui::Separator::default().spacing(BAR_SEPARATOR_WIDTH));
                         }
                         let size = vec2(view_buttons_width(button_size, ui.spacing().item_spacing.x), ui.available_height());

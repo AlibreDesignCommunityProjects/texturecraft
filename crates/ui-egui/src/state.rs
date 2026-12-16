@@ -740,6 +740,9 @@ pub struct UiState {
     /// The warp tool bar: the gizmo's mode and space, its size, and the steps its drags snap to
     #[serde(default)]
     pub warp_toolbar: crate::frame_gizmo::warp_toolbar::WarpToolbarSettings,
+    /// Transform controls for planar and volume projections, independent of the warp tool
+    #[serde(default)]
+    pub projection_toolbar: crate::frame_gizmo::warp_toolbar::WarpToolbarSettings,
     /// The brush, symmetry and other tool settings of the last session, which the next one starts with
     #[serde(default)]
     pub tool_settings: texturecraft_engine::ToolSettings,
@@ -871,6 +874,7 @@ impl UiState {
         self.keymap = keep.keymap;
         self.tool_settings = keep.tool_settings;
         self.warp_toolbar = keep.warp_toolbar;
+        self.projection_toolbar = keep.projection_toolbar;
         self.named_layouts = keep.named_layouts;
         self.bake_presets = keep.bake_presets;
         self.layout_dialog = None;
@@ -943,6 +947,7 @@ impl Default for UiState {
             bake_paint_brush: crate::bake_mode::BakePaintBrush::default(),
             symmetry: crate::symmetry::SymmetryDisplay::default(),
             warp_toolbar: crate::frame_gizmo::warp_toolbar::WarpToolbarSettings::default(),
+            projection_toolbar: crate::frame_gizmo::warp_toolbar::WarpToolbarSettings::default(),
             tool_settings: Default::default(),
             bake_visualization: crate::bake_mode::BakeVisualizationToggles::default(),
             named_layouts: Vec::new(),

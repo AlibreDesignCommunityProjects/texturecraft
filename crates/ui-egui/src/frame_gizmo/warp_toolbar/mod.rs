@@ -1,8 +1,9 @@
-//! The warp controls of the top tool bar while the selected fill projects through a warp, in place of the tool's own: the transform tool's settings, the warp mode, the gizmo's mode and space, the mirrors and the resets
+//! Transform controls for the selected 3D fill, with warp modes, mirrors and resets for warps
 
 mod gizmo_mode;
 mod gizmo_space;
 mod snap;
+mod transform_target;
 mod warp_target;
 mod warp_toolbar_settings;
 
@@ -13,6 +14,7 @@ use serde_json::json;
 pub use gizmo_mode::GizmoMode;
 pub use gizmo_space::GizmoSpace;
 pub(crate) use snap::to_step;
+pub(crate) use transform_target::TransformTarget;
 pub use warp_toolbar_settings::WarpToolbarSettings;
 
 use crate::TextureCraftApp;
@@ -40,23 +42,27 @@ const WARP_MODES: [&str; 5] = ["Transform warp", "Edit vertices", "Split both di
 /// Why the warp modes past the first and the vertex reset are greyed out
 const NEEDS_GRID: &str = "Needs the warp grid, which is not available yet";
 
-/// The warp controls of the top tool bar, left to right
-pub(crate) fn controls(app: &mut TextureCraftApp, ui: &mut Ui, target: WarpTarget) {
+/// The selected projection's controls, left to right
+pub(crate) fn controls(app: &mut TextureCraftApp, ui: &mut Ui, target: TransformTarget) {
     let size = ui.spacing().interact_size.y;
 
     // The only tool there is, so it stays on
     icon_button(ui, ic::BOUNDING_BOX, tr("Transform tool"), true, size);
-    manipulator_settings(app, ui, size);
-    warp_mode(ui);
+    let settings = target.settings(app);
+    manipulator_settings(settings, ui, size);
+    if matches!(target, TransformTarget::Warp(_)) {
+        warp_mode(ui);
+    }
     ui.separator();
 
-    let current = app.ui.warp_toolbar.mode;
-    for (mode, icon, label) in MODES {
+    let current = target.mode(settings.mode);
+    for (mode, icon, label) in MODES.into_iter().filter(|(mode, ..)| target.supports(*mode)) {
         if icon_button(ui, icon, tr(label), current == mode, size).clicked() {
-            app.ui.warp_toolbar.mode = mode;
+            settings.mode = mode;
         }
     }
-    gizmo_space(app, ui);
+    gizmo_space(settings, ui);
+    let TransformTarget::Warp(target) = target else { return };
     ui.separator();
 
     for (axis, icon, label, field) in [(0, ic::FLIP_HORIZONTAL, "Mirror horizontally", "flipU"), (1, ic::FLIP_VERTICAL, "Mirror vertically", "flipV")] {
@@ -70,7 +76,7 @@ pub(crate) fn controls(app: &mut TextureCraftApp, ui: &mut Ui, target: WarpTarge
 }
 
 /// The settings popup of the transform tool: the gizmo's size and the steps its drags snap to
-fn manipulator_settings(app: &mut TextureCraftApp, ui: &mut Ui, size: f32) {
+fn manipulator_settings(settings: &mut WarpToolbarSettings, ui: &mut Ui, size: f32) {
     let popup_id = ui.make_persistent_id("warp_manipulator_settings");
     let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
     let response = icon_dropdown_button(ui, ic::GEAR, tr("Manipulator settings"), open, size);
@@ -81,7 +87,6 @@ fn manipulator_settings(app: &mut TextureCraftApp, ui: &mut Ui, size: f32) {
         ui.set_width(POPUP_WIDTH);
         ui.label(egui::RichText::new(tr("MANIPULATOR SETTINGS")).strong());
 
-        let settings = &mut app.ui.warp_toolbar;
         ui.add(egui::Slider::new(&mut settings.manipulator_size, MANIPULATOR_SIZES).text(tr("Manipulator size")).fixed_decimals(2));
         ui.add(egui::Slider::new(&mut settings.grid_steps, GRID_STEPS).text(tr("Grid steps")).fixed_decimals(2))
             .on_hover_text(tr("Hold Ctrl while dragging to move in these steps"));
@@ -101,9 +106,9 @@ fn warp_mode(ui: &mut Ui) {
 }
 
 /// Object space or World space: the directions the move arrows follow
-fn gizmo_space(app: &mut TextureCraftApp, ui: &mut Ui) {
+fn gizmo_space(settings: &mut WarpToolbarSettings, ui: &mut Ui) {
     let spaces = [(GizmoSpace::Object, ic::CUBE, "Object space"), (GizmoSpace::World, ic::GLOBE, "World space")];
-    let current = app.ui.warp_toolbar.space;
+    let current = settings.space;
     let (_, icon, label) = spaces.iter().find(|(space, ..)| *space == current).unwrap_or(&spaces[0]);
     let mut chosen = None;
     icon_dropdown(ui, "warp_space", icon, tr(label), |ui| {
@@ -115,7 +120,7 @@ fn gizmo_space(app: &mut TextureCraftApp, ui: &mut Ui) {
     });
 
     if let Some(space) = chosen {
-        app.ui.warp_toolbar.space = space;
+        settings.space = space;
     }
 }
 
@@ -177,7 +182,7 @@ mod tests {
     }
 
     #[test]
-    fn the_bar_shows_for_a_warp_fill_only() {
+    fn projection_bar_switches_between_warp_and_planar_without_sharing_modes() {
         let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let (mut harness, layer) = fill_app("warp");
 
@@ -186,10 +191,43 @@ mod tests {
         harness.state_mut().run("layer.fill.projection", json!({"layer": layer.0, "projection": "planar"}));
         harness.run_steps(2);
 
-        assert!(harness.query_by_label("Transform tool").is_none(), "a planar frame has no warp tools");
+        assert!(harness.query_by_label("Transform tool").is_some());
+        assert!(harness.query_by_label("Transform warp").is_none());
+        let shown = gizmo(&harness);
+        assert!(shown.ring.is_none());
+        assert_ne!(shown.grab(shown.corners[0]), Some(FrameGrab::Scale));
+        harness.key_press(egui::Key::R);
+        harness.run_steps(2);
+        let scaling = gizmo(&harness);
+        assert_eq!(scaling.grab(scaling.corners[0]), Some(FrameGrab::Scale));
+        assert_eq!(scaling.grab(scaling.center), None);
+        assert_eq!(harness.state().ui.warp_toolbar.mode, GizmoMode::Move);
+        harness.key_press(egui::Key::E);
+        harness.run_steps(2);
+        assert!(gizmo(&harness).ring.is_some());
+        harness.state_mut().run("layer.fill.projection", json!({"layer": layer.0, "projection": "uv"})).unwrap();
+        harness.run_steps(2);
+        assert!(harness.query_by_label("Transform tool").is_none());
+    }
 
-        let away = harness.state().viewport_rect.left_bottom() + vec2(10.0, -10.0);
-        assert_eq!(gizmo(&harness).grab(away), None, "a planar frame has no Place on surface");
+    #[test]
+    fn projection_bar_places_a_planar_on_the_surface_in_one_edit() {
+        let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (mut h, layer) = fill_app("planar");
+        let rect = h.state().viewport_rect;
+        let center = crate::viewport::project(h.state(), rect, Vec3::ZERO).unwrap();
+        let to = center + vec2(-60.0, -40.0);
+        let before = h.state().session.history_labels().len();
+        click_label(&mut h, "Place on surface");
+        drag(&mut h, center, to, Modifiers::NONE);
+        let Projection::Planar { placed: Some(frame), .. } = projection(&h, layer) else { panic!("expected placement") };
+        let at = to - rect.min;
+        let hit = h.state().session.pick(Vec2::new(at.x, at.y), h.state().session.viewport).unwrap();
+        assert!(Vec3::from(frame.center).distance(hit.pos) < 1e-2);
+        assert!(Vec3::from(frame.normal).dot(hit.nrm) > 0.99);
+        assert_eq!(h.state().session.history_labels().len(), before + 1);
+        h.state_mut().session.undo().unwrap();
+        assert!(matches!(projection(&h, layer), Projection::Planar { placed: None, .. }));
     }
 
     #[test]
@@ -210,7 +248,7 @@ mod tests {
         for (_, _, label) in MODES {
             click_label(&mut harness, label);
             let shown = gizmo(&harness);
-            let mode = shown.tools.unwrap().mode;
+            let mode = shown.tools.mode;
 
             for (grab, at, offered_in) in handles {
                 assert_eq!(shown.grab(at) == Some(grab), mode == offered_in, "{grab:?} in {mode:?}");
