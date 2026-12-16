@@ -65,6 +65,7 @@ fn open_returns_at_once_and_the_answer_opens_the_project_later() {
     invoke(&mut h, "file.open");
     assert_ne!(h.state().session.doc.project.name, "Picked", "the menu click does not wait for the dialog");
     h.run_steps(3);
+    crate::project_loading::settle(&mut h);
     assert_eq!(h.state().session.doc.project.name, "Picked");
     assert_eq!(h.state().ui.recent.first().map(String::as_str), Some(file.display().to_string().as_str()));
 }

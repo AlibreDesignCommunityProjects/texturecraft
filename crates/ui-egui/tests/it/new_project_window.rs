@@ -70,6 +70,7 @@ fn create_keeps_the_mesh_buffer_for_retry_and_drops_it_after_success() {
 
     h.get_by_role_and_label(Role::Button, "Create").click();
     h.run_steps(3);
+    crate::project_loading::settle(&mut h);
 
     assert!(h.state().ui.windows.new_project);
     assert!(buffer.upgrade().is_some());
@@ -83,16 +84,19 @@ fn create_keeps_the_mesh_buffer_for_retry_and_drops_it_after_success() {
     assert!(h.state().pbr_import.is_some());
     h.get_by_role_and_label(Role::Button, "Create").click();
     h.run_steps(3);
+    crate::project_loading::settle(&mut h);
 
     assert!(h.state().ui.windows.new_project, "the retry waits while the PBR import is open");
     assert!(buffer.upgrade().is_some());
     let cancel = h.query_all_by_label("Cancel").find(|button| !button.accesskit_node().is_disabled()).expect("the PBR dialog can be canceled");
     cancel.click();
     h.run_steps(3);
+    crate::project_loading::settle(&mut h);
     assert!(h.state().pbr_import.is_none());
 
     h.get_by_role_and_label(Role::Button, "Create").click();
     h.run_steps(3);
+    crate::project_loading::settle(&mut h);
 
     assert!(!h.state().ui.windows.new_project);
     assert!(buffer.upgrade().is_none());
