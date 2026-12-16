@@ -55,6 +55,11 @@ impl BakePaintMap {
     }
 
     pub fn paint(&mut self, points: &[Vec2], radius: f32, value: f32, hardness: f32, strength: f32) -> Result<(), BakeError> {
+        self.paint_tiles(points, radius, value, hardness, strength, &texturecraft_core::BlockScales::default())
+    }
+
+    /// Paint points in the full 2D grid, clipping each dab to the packed parts of the map.
+    pub fn paint_tiles(&mut self, points: &[Vec2], radius: f32, value: f32, hardness: f32, strength: f32, layout: &texturecraft_core::BlockScales) -> Result<(), BakeError> {
         let ok = radius.is_finite() && radius > 0.0 && value.is_finite() && hardness.is_finite() && strength.is_finite();
         if !ok || points.iter().any(|p| !p.is_finite()) {
             return Err(BakeError::Invalid("the bake brush needs finite numbers and a radius above 0".into()));
@@ -62,6 +67,17 @@ impl BakePaintMap {
 
         self.validate()?;
         let (value, hardness, strength) = (value.clamp(0.0, 1.0), hardness.clamp(0.0, MAX_HARDNESS), strength.clamp(0.0, 1.0));
+        let (_, cols, scales) = layout.layout();
+        let aspect = if scales.is_empty() { 1.0 } else { cols as f32 / (scales.len() as u32 / cols) as f32 };
+        let mut dab = |point: Vec2| {
+            if scales.is_empty() {
+                self.dab(point, Vec2::splat(radius), [0.0, 0.0, 1.0, 1.0], value, hardness, strength);
+            } else {
+                for (center, scale, bounds) in layout.dab_parts(point.to_array(), radius) {
+                    self.dab(Vec2::from_array(center), Vec2::new(1.0, aspect) * (radius * scale), bounds, value, hardness, strength);
+                }
+            }
+        };
         let step = (radius * DAB_SPACING_PER_RADIUS).max(MIN_DAB_SPACING);
         for (i, p) in points.iter().enumerate() {
             match i.checked_sub(1).and_then(|j| points.get(j)) {
@@ -77,7 +93,7 @@ impl BakePaintMap {
                         let use_f32_centers = span.is_finite();
                         for k in first..=last {
                             let center = if use_f32_centers { *prev + span * (k as f32 / dabs as f32) } else { (from + delta * (k as f64 / dabs)).as_vec2() };
-                            self.dab(center, radius, value, hardness, strength);
+                            dab(center);
                         }
                         continue;
                     }
@@ -115,26 +131,27 @@ impl BakePaintMap {
                     let (start, end) = (at(first), at(last));
                     let count = ((end - start).length() / f64::from(step)).ceil().max(1.0) as u64;
                     for k in 0..=count {
-                        self.dab((start + (end - start) * (k as f64 / count as f64)).as_vec2(), radius, value, hardness, strength);
+                        dab((start + (end - start) * (k as f64 / count as f64)).as_vec2());
                     }
                 }
-                None => self.dab(*p, radius, value, hardness, strength),
+                None => dab(*p),
             }
         }
 
         Ok(())
     }
 
-    fn dab(&mut self, c: Vec2, radius: f32, value: f32, hardness: f32, strength: f32) {
+    fn dab(&mut self, c: Vec2, radii: Vec2, bounds: [f32; 4], value: f32, hardness: f32, strength: f32) {
         let (w, h) = (self.width as usize, self.height as usize);
-        let x0 = (((c.x - radius) * w as f32).floor().max(0.0)) as usize;
-        let x1 = (((c.x + radius) * w as f32).ceil().min(w as f32)).max(0.0) as usize;
-        let y0 = (((c.y - radius) * h as f32).floor().max(0.0)) as usize;
-        let y1 = (((c.y + radius) * h as f32).ceil().min(h as f32)).max(0.0) as usize;
+        let radius = radii.x;
+        let x0 = ((c.x - radius).max(bounds[0]) * w as f32).floor() as usize;
+        let x1 = ((c.x + radius).min(bounds[2]) * w as f32).ceil() as usize;
+        let y0 = ((c.y - radii.y).max(bounds[1]) * h as f32).floor() as usize;
+        let y1 = ((c.y + radii.y).min(bounds[3]) * h as f32).ceil() as usize;
         // At extreme radii a distance inside the brush can overflow when squared
         let use_hypot = radius > f32::MAX.sqrt();
         for y in y0..y1 {
-            let dv = (y as f32 + 0.5) / h as f32 - c.y;
+            let dv = ((y as f32 + 0.5) / h as f32 - c.y) * (radius / radii.y);
             for x in x0..x1 {
                 let du = (x as f32 + 0.5) / w as f32 - c.x;
                 let distance = if use_hypot { du.hypot(dv) } else { (du * du + dv * dv).sqrt() };

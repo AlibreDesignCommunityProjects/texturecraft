@@ -34,6 +34,27 @@ impl BlockScales {
         std::array::from_fn(|i| origin[i] + (uv[i] - origin[i]) * factor)
     }
 
+    /// Split a view-space dab at tile edges. Each part gives a packed center (possibly
+    /// outside its tile), the tile scale and half-open packed UV bounds.
+    pub fn dab_parts(&self, uv: [f32; 2], reach: f32) -> impl Iterator<Item = ([f32; 2], f32, [f32; 4])> + '_ {
+        let cols = self.cols.max(1);
+        let rows = self.scales.len() as u32 / cols;
+        let (w, h) = (cols as f32, rows.max(1) as f32);
+        let (x, y, r) = (uv[0] * w, uv[1] * h, reach * w);
+        let left = ((x - r).floor() as u32).min(cols);
+        let right = ((x + r).ceil() as u32).min(cols);
+        let top = ((y - r).floor() as u32).min(rows);
+        let bottom = ((y + r).ceil() as u32).min(rows);
+        (top..bottom).flat_map(move |row| {
+            (left..right).map(move |col| {
+                let scale = self.scales[(row * cols + col) as usize];
+                let (u, v) = (col as f32, row as f32);
+                let center = [(u + (x - u) * scale) / w, (v + (y - v) * scale) / h];
+                (center, scale, [u / w, v / h, (u + scale) / w, (v + scale) / h])
+            })
+        })
+    }
+
     /// Preserve the UV layout when the working atlas is sampled at a lower resolution.
     pub fn at_reduced_resolution(mut self, divisor: u32) -> Self {
         self.block = (self.block / divisor.max(1)).max(1);

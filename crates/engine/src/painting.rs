@@ -35,6 +35,13 @@ const MIN_PATTERN_BRUSH_SIZE: f32 = 0.0005;
 /// Limit CPU-side storage for projected color to one readback batch.
 const PROJECTION_READBACK_BATCH: usize = 128;
 
+fn clone_view_offset(layout: &texturecraft_core::BlockScales, source: [f32; 2], offset: [f32; 2]) -> [f32; 2] {
+    let target = [source[0] - offset[0], source[1] - offset[1]];
+    let source = layout.view_uv(source, source);
+    let target = layout.view_uv(target, target);
+    [source[0] - target[0], source[1] - target[1]]
+}
+
 impl Session {
     pub fn pick(&self, screen: Vec2, viewport: Vec2) -> Option<SurfaceHit> {
         let ctx = PickCtx { mesh: &self.mesh, bvh: &self.bvh, camera: &self.camera, viewport };
@@ -259,7 +266,10 @@ impl Session {
         let composite_pickup = matches!(target, Some(PaintTarget::Layer(_))) && pickup.is_some() && layer_source.is_none() && smudge_target.is_none();
 
         // Defer CPU pickup tiles until the stroke actually uses the CPU
-        let device_pickup = matches!(tool, Tool::Smudge | Tool::Clone) && self.brush_device.is_some();
+        // The GPU clone and smudge kernels use a constant texel shift. Only a mixed
+        // 2D layout needs a per-texel transform between source and destination.
+        let tiled_pickup = uv_mode && pickup.is_some() && self.caches.get(ts).is_some_and(|cache| !cache.composite.block_scales.layout().2.is_empty());
+        let device_pickup = matches!(tool, Tool::Smudge | Tool::Clone) && self.brush_device.is_some() && !tiled_pickup;
         if composite_pickup && self.solo.is_none() && !device_pickup {
             // Resolve pending set tiles only when the GPU refuses the pickup snapshot
             self.update();
@@ -314,6 +324,11 @@ impl Session {
         {
             let mode = match mode {
                 PickupMode::Clone { .. } => {
+                    let offset = if tiled_pickup && let Some(src) = self.tool.clone_source {
+                        clone_view_offset(&cache.composite.block_scales, src.uv, offset)
+                    } else {
+                        offset
+                    };
                     PickupMode::Clone { offset: [(offset[0] * size.0 as f32).round() as i64, (offset[1] * size.1 as f32).round() as i64] }
                 }
                 other_mode => other_mode,
@@ -349,6 +364,9 @@ impl Session {
             if tool == Tool::Smudge && stroke.settings.symmetry.any() {
                 // Every mirrored copy of a smudge drags its own trail, in the 3D and the 2D view
                 pickup.isolate_copies();
+            }
+            if tiled_pickup {
+                pickup.set_uv_layout(cache.composite.block_scales.clone());
             }
             canvas.pickup = Some(pickup);
             if tool == Tool::Clone && self.tool.clone_aligned {
@@ -396,7 +414,7 @@ impl Session {
         let gpu_tool = matches!(tool, Tool::Paint | Tool::Eraser | Tool::Projection | Tool::Path | Tool::Clone | Tool::Smudge);
 
         // Read carried channels back together after the device finishes cloning or smudging
-        let pickup = canvas.pickup.as_ref().filter(|_| self.brush_device.is_some());
+        let pickup = canvas.pickup.as_ref().filter(|_| self.brush_device.is_some() && !tiled_pickup);
         let clone = pickup.and_then(Pickup::clone_source);
         let smudge = pickup.filter(|_| clone.is_none()).and_then(Pickup::smudge_source);
 
@@ -1368,6 +1386,20 @@ impl Session {
     /// surface use `clone_source_uv`, which stays half-open.
     pub fn clone_source_marker_uv(&self, at: Option<Vec2>) -> Option<Vec2> {
         let src = self.tool.clone_source?;
+        if let (Some(offset), Some(p), Some(cache)) = (src.offset, at, self.caches.get(self.ts()))
+            && !cache.composite.block_scales.layout().2.is_empty()
+        {
+            let layout = &cache.composite.block_scales;
+            let [du, dv] = clone_view_offset(layout, src.uv, offset);
+            let [u, v] = layout.view_uv(p.to_array(), p.to_array());
+            let view = [u + du, v + dv];
+            return view.iter().all(|v| (0.0..=1.0).contains(v)).then(|| Vec2::from_array(layout.atlas_uv(view)));
+        }
+        self.clone_source_at(at)
+    }
+
+    fn clone_source_at(&self, at: Option<Vec2>) -> Option<Vec2> {
+        let src = self.tool.clone_source?;
         let uv = match (src.offset, at) {
             (Some(o), Some(p)) => Vec2::new(p.x + o[0], p.y + o[1]),
             _ => Vec2::from(src.uv),
@@ -1378,7 +1410,7 @@ impl Session {
     /// Like `clone_source_marker_uv`, but half-open: None on the far edge, where the G-buffer
     /// has no texel.
     pub fn clone_source_uv(&self, at: Option<Vec2>) -> Option<Vec2> {
-        self.clone_source_marker_uv(at).filter(|uv| uv.x < 1.0 && uv.y < 1.0)
+        self.clone_source_at(at).filter(|uv| uv.x < 1.0 && uv.y < 1.0)
     }
 
     /// Where the Clone tool reads for destination `at` (texture coordinates) as a surface

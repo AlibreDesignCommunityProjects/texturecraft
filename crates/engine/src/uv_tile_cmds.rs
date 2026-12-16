@@ -152,6 +152,22 @@ pub(crate) fn relayout(doc: &mut Document, ts: usize, old: &TextureSet, log: &mu
     crate::layer_ops::map_set_images(doc, ts, |image, empty| remap_image(image, new_size, empty, &texel, &tiles, true));
     remap_bake_paint(doc, ts, old, &new, &map)?;
 
+    // Path handles live in the same packed coordinates as their rasterized preview.
+    if old.uv_tiles == new.uv_tiles && old.tile_resolutions != new.tile_resolutions {
+        let (before, after) = (old.block_scales(), new.block_scales());
+        for (id, _) in doc.project.walk(ts) {
+            let Some(layer) = doc.project.layers.get_mut(&id) else { continue };
+            for effect in layer.mask.iter_mut().flat_map(|m| &mut m.effects).chain(&mut layer.content_effects) {
+                let texturecraft_core::EffectKind::Path(paths) = &mut effect.kind else { continue };
+                for point in paths.iter_mut().filter(|path| path.uv).flat_map(|path| &mut path.points) {
+                    let uv = [point[0], point[1]];
+                    let next = after.atlas_uv(before.view_uv(uv, uv));
+                    point[..2].copy_from_slice(&next);
+                }
+            }
+        }
+    }
+
     if old.uv_tiles != new.uv_tiles
         && let Some(baked) = doc.baked.get(&ts)
     {
@@ -345,6 +361,36 @@ mod tests {
                 assert!(vertices.contains(&[view[0], view[1], packed[0], packed[1]]));
             }
         }
+    }
+
+    #[test]
+    fn mixed_tile_resolution_keeps_stored_path_handles_under_the_pointer() {
+        let mut s = udim_session();
+        execute(&mut s, "tool.path", &json!({"uvPoints": [[0.75, 0.5], [0.875, 0.5]], "commit": true})).unwrap();
+        let first = |s: &Session| {
+            s.doc.project.layers.values().flat_map(|l| &l.content_effects).find_map(|e| s.paths(e.id)).unwrap()[0].points[0]
+        };
+        assert_eq!(first(&s), [0.75, 0.5, 0.0]);
+        execute(&mut s, "textureSet.tile.resolution", &json!({"tile": 1002, "resolution": 128})).unwrap();
+        assert_eq!(first(&s), [0.625, 0.25, 0.0]);
+        s.undo().unwrap();
+        assert_eq!(first(&s), [0.75, 0.5, 0.0]);
+    }
+
+    #[test]
+    fn mixed_tile_bake_paint_and_clone_marker_follow_the_view() {
+        use texturecraft_geom::glam::Vec2;
+
+        let mut s = udim_session();
+        execute(&mut s, "textureSet.tile.resolution", &json!({"tile": 1002, "resolution": 128})).unwrap();
+        execute(&mut s, "bake.skew.paint", &json!({"points": [[0.25, 0.5], [0.625, 0.25]], "radius": 0.04, "size": 512, "hardness": 1.0})).unwrap();
+        let map = &s.doc.bake_paint[&(0, texturecraft_core::BakePaintTarget::Skew)];
+        assert!(map.sample(Vec2::new(0.49, 0.5)) > 0.9);
+        assert!(map.sample(Vec2::new(0.505, 0.25)) > 0.9);
+        assert_eq!(map.sample(Vec2::new(0.625, 0.31)), 0.0);
+
+        s.tool.clone_source = Some(crate::session::CloneSource { uv: [0.25, 0.5], offset: Some([-0.375, 0.25]) });
+        assert_eq!(s.clone_source_marker_uv(Some(Vec2::new(0.6875, 0.25))), Some(Vec2::new(0.375, 0.5)));
     }
 
     /// Paint a constant value over every covered texel of layer `id` (base color).

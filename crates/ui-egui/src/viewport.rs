@@ -2662,7 +2662,7 @@ fn view_2d(app: &mut TextureCraftApp, ui: &mut Ui, rect: Rect, sync: &mut Pendin
     }
 
     if app.ui.mode == crate::state::Mode::Baking {
-        bake_paint_overlay(app, ui, &painter, &to_screen);
+        bake_paint_overlay(app, ui, &painter, &|u, v| view_map.to_screen(u, v));
         if bake_paint_on && let Some(hover) = response.hover_pos() {
             let radius = (view_map.to_screen(app.ui.bake_paint_brush.radius, 0.0) - view_map.to_screen(0.0, 0.0)).length().max(BAKE_PAINT_CURSOR_MIN_RADIUS);
             painter.circle_stroke(hover, radius, Stroke::new(BAKE_PAINT_CURSOR_STROKE, Color32::from_white_alpha(BAKE_PAINT_CURSOR_ALPHA)));
@@ -2857,10 +2857,26 @@ fn bake_paint_overlay(app: &TextureCraftApp, ui: &Ui, painter: &egui::Painter, t
         }
     };
     let mut mesh = egui::Mesh::with_texture(tex.id());
-    for (u, v) in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
-        mesh.vertices.push(egui::epaint::Vertex { pos: to_screen(u, v), uv: pos2(u, v), color: Color32::WHITE });
+    let mut tile = |x: f32, y: f32, width: f32, height: f32, scale: f32| {
+        let start = mesh.vertices.len() as u32;
+        for (du, dv) in [(0.0, 0.0), (width, 0.0), (width, height), (0.0, height)] {
+            mesh.vertices.push(egui::epaint::Vertex { pos: to_screen(x + du, y + dv), uv: pos2(x + du * scale, y + dv * scale), color: Color32::WHITE });
+        }
+        mesh.indices.extend([0, 1, 2, 0, 2, 3].map(|i| i + start));
+    };
+    if let Some(set) = app.session.doc.project.texture_sets.get(app.session.ts())
+        && !set.tile_resolutions.is_empty()
+        && let Some(grid) = set.tile_grid()
+    {
+        let (width, height) = (1.0 / grid.cols as f32, 1.0 / grid.rows as f32);
+        for &udim in &set.uv_tiles {
+            if let Some((x, y)) = grid.block(udim) {
+                tile(x as f32 * width, y as f32 * height, width, height, set.tile_scale(udim));
+            }
+        }
+    } else {
+        tile(0.0, 0.0, 1.0, 1.0, 1.0);
     }
-    mesh.indices.extend([0, 1, 2, 0, 2, 3]);
     painter.add(egui::Shape::mesh(mesh));
 }
 

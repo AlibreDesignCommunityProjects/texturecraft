@@ -134,6 +134,13 @@ fn paint(session: &mut Session, parameters: &Value, target: BakePaintTarget) -> 
         BakePaintTarget::Skew => "Paint Skew Correction",
     };
 
+    let layout = session.doc.project.texture_set(texture_set)?.block_scales();
+    let mixed = !layout.layout().2.is_empty();
+    let points = if mixed {
+        points.into_iter().map(|p| Vec2::from_array(layout.view_uv(p.to_array(), p.to_array()))).collect()
+    } else {
+        points
+    };
     session.edit_merging(label, boolp(parameters, "continue") == Some(true), |session| {
         // Default to the Normal map so skew edits show in the rebake
         let first_skew = target == BakePaintTarget::Skew && !session.doc.bake_paint.contains_key(&(texture_set, target));
@@ -146,7 +153,7 @@ fn paint(session: &mut Session, parameters: &Value, target: BakePaintTarget) -> 
         if map.values.len() == 1 {
             *map = Arc::new(map.resized(size as u32, size as u32).map_err(|error| bad("bake.paint", error.to_string()))?);
         }
-        Arc::make_mut(map).paint(&points, radius, value, hardness, strength).map_err(|error| bad("bake.paint", error.to_string()))
+        Arc::make_mut(map).paint_tiles(&points, radius, value, hardness, strength, &layout).map_err(|error| bad("bake.paint", error.to_string()))
     })?;
 
     // Bilinear sampling extends each dab's reach by one paint texel
@@ -155,7 +162,7 @@ fn paint(session: &mut Session, parameters: &Value, target: BakePaintTarget) -> 
     let uv_min = points.iter().fold(Vec2::INFINITY, |min, point| min.min(*point)) - reach;
     let uv_max = points.iter().fold(Vec2::NEG_INFINITY, |max, point| max.max(*point)) + reach;
 
-    session.note_bake_paint(texture_set, Some((uv_min, uv_max)));
+    session.note_bake_paint(texture_set, (!mixed).then_some((uv_min, uv_max)));
 
     Ok(super::meshes_json(session))
 }

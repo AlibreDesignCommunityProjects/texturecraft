@@ -86,29 +86,15 @@ pub(crate) fn paint_tiles<E>(layout: &texturecraft_core::BlockScales, stamps: &[
     }
 
     let rows = scales.len() as u32 / cols;
-    let grid = Vec2::new(cols as f32, rows as f32);
     let mut batch = Vec::new();
     for stamp in stamps {
-        let center = stamp.center * grid;
-        let reach = stamp.radius * grid.x * texturecraft_paint::Stamp::PLANAR_RADIUS_SCALE;
-        let first = (center - reach).floor().as_uvec2();
-        let last = (center + reach).floor().as_uvec2();
-        for row in first.y..=last.y.min(rows - 1) {
-            for col in first.x..=last.x.min(cols - 1) {
-                let origin = Vec2::new(col as f32, row as f32);
-                let scale = scales[(row * cols + col) as usize];
-                let side = (block as f32 * scale).round() as u32;
-                let (x, y) = (col * block, row * block);
-                batch.push(UvStamp {
-                    center: (origin + (center - origin) * scale) / grid,
-                    radius: stamp.radius * scale,
-                    clip: Some([x, y, x + side, y + side]),
-                    ..*stamp
-                });
-                if batch.len() == UV_STAMP_BATCH {
-                    paint(&batch)?;
-                    batch.clear();
-                }
+        let reach = stamp.radius * texturecraft_paint::Stamp::PLANAR_RADIUS_SCALE;
+        for (center, scale, bounds) in layout.dab_parts(stamp.center.to_array(), reach) {
+            let clip = std::array::from_fn(|i| (bounds[i] * (block * if i % 2 == 0 { cols } else { rows }) as f32).round() as u32);
+            batch.push(UvStamp { center: Vec2::from_array(center), radius: stamp.radius * scale, clip: Some(clip), ..*stamp });
+            if batch.len() == UV_STAMP_BATCH {
+                paint(&batch)?;
+                batch.clear();
             }
         }
     }

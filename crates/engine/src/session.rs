@@ -1199,6 +1199,29 @@ impl Session {
             }
         }
 
+        if changed.contains(&self.ts())
+            && let (Some(old), Some(new)) = (before.texture_sets.get(self.ts()), self.doc.project.texture_sets.get(self.ts()))
+            && old.uv_tiles == new.uv_tiles && old.tile_resolutions != new.tile_resolutions
+        {
+            let (old, new) = (old.block_scales(), new.block_scales());
+            let remap = |uv| new.atlas_uv(old.view_uv(uv, uv));
+            if self.tool.path.uv {
+                for point in &mut self.tool.path.points {
+                    let [x, y] = remap([point.x, point.y]);
+                    point.x = x;
+                    point.y = y;
+                }
+            }
+            if let Some(source) = &mut self.tool.clone_source {
+                let next = remap(source.uv);
+                if let Some(offset) = &mut source.offset {
+                    let target = remap([source.uv[0] - offset[0], source.uv[1] - offset[1]]);
+                    *offset = [next[0] - target[0], next[1] - target[1]];
+                }
+                source.uv = next;
+            }
+        }
+
         if new_layout {
             self.mesh = mesh;
             self.mesh_id = next_mesh_id();
