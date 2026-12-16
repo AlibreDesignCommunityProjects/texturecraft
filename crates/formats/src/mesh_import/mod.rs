@@ -306,6 +306,29 @@ pub fn import_mesh_bytes_with_uvs(file_name: &str, bytes: &[u8], rebuild_uvs: bo
     finish(read(file_name, bytes)?, rebuild_uvs)
 }
 
+/// Keep USD scene warnings separate from ordinary UV diagnostics for the post-load notice
+fn read_scene(file_name: &str, bytes: &[u8]) -> Result<(RawMesh, Vec<String>)> {
+    let mut raw = read(file_name, bytes)?;
+    let warnings = match extension(file_name).as_str() {
+        "usd" | "usda" | "usdc" | "usdz" => std::mem::take(&mut raw.warnings),
+        _ => Vec::new(),
+    };
+    Ok((raw, warnings))
+}
+
+/// Like [`import_mesh_bytes_with_uvs`], returning USD scene warnings separately from the report
+pub fn import_mesh_with_scene_warnings(file_name: &str, bytes: &[u8], rebuild_uvs: bool) -> Result<(ImportedMesh, Vec<String>)> {
+    let (raw, warnings) = read_scene(file_name, bytes)?;
+    Ok((finish(raw, rebuild_uvs)?, warnings))
+}
+
+/// Read geometry and USD scene warnings without building the UV coverage report
+pub fn import_geometry_with_scene_warnings(file_name: &str, bytes: &[u8], uv_source: MeshUvSource<'_>) -> Result<(Mesh, Vec<String>)> {
+    let (raw, warnings) = read_scene(file_name, bytes)?;
+    let (mesh, _, _) = complete_mesh(raw, uv_source)?;
+    Ok((mesh, warnings))
+}
+
 /// Import mesh bytes with a saved UV layout ([`corner_uvs`] of the mesh as first imported)
 /// instead of the file's UVs or the automatic unwrap, so the layout does not depend on the
 /// unwrapper of the running version.

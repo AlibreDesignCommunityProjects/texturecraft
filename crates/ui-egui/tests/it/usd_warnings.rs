@@ -1,0 +1,79 @@
+//! Scene warnings after a successful USD mesh import, separate from ordinary UV diagnostics
+
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable, by};
+use serde_json::json;
+use texturecraft_engine::Session;
+use texturecraft_ui_egui::TextureCraftApp;
+
+use super::temp_dir::TempDir;
+
+const TRIANGLE: &str = r#"#usda 1.0
+def Mesh "Visible" {
+    int[] faceVertexCounts = [3]
+    int[] faceVertexIndices = [0, 1, 2]
+    point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+}
+"#;
+const OMITTED: &str = r#"def Xform "Chair" (
+    prepend references = [</MissingLeg>, @./seat.usda@</Seat>]
+) {
+    variantSet "shape" = {
+        "big" { def Mesh "Big" {} }
+    }
+}
+"#;
+const TITLE: &str = "Some USD content could not be loaded";
+
+fn harness(session: Session) -> Harness<'static, TextureCraftApp> {
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1280.0, 900.0))
+        .with_context_setup(texturecraft_ui_egui::framework::install_headless)
+        .build_eframe(|cc| TextureCraftApp::new(cc, session));
+    h.state_mut().ui.prefs.language = "en".into();
+    h.run_steps(4);
+    h
+}
+
+#[test]
+fn usd_warnings_are_announced_once_and_can_be_dismissed_or_opened_in_the_log() {
+    let dir = TempDir::new("usd-notice");
+    let path = dir.join("scene.usda");
+    std::fs::write(&path, format!("{TRIANGLE}{OMITTED}")).unwrap();
+    let mut h = harness(texturecraft_engine::sample_session(128, 64).unwrap());
+    h.state_mut().run("file.new", json!({"mesh": path, "resolution": 128})).unwrap();
+    h.run_steps(4);
+    assert_eq!(h.state().session.mesh.triangle_count(), 1);
+    let notice = h.get(by().label_contains(TITLE));
+    assert_eq!(notice.accesskit_node().live(), egui::accesskit::Live::Polite);
+    let text = notice.accesskit_node().label().unwrap();
+    assert!(text.contains("MissingLeg") && text.contains("external references") && text.contains("variant sets"), "{text}");
+    assert!(!text.contains("unwrap"));
+    assert!(h.state().toasts.iter().any(|t| t.text.starts_with(TITLE) && t.until.is_infinite()));
+    h.get_by_label("Dismiss").click();
+    h.run_steps(5);
+    assert!(h.query(by().label_contains(TITLE)).is_none());
+
+    h.state_mut().run("file.reimportMesh", json!({"path": path})).unwrap();
+    h.run_steps(4);
+    h.get(by().label_contains("MissingLeg"));
+    h.get_by_label("Open Log").click();
+    h.run_steps(4);
+    assert!(h.query(by().label_contains(TITLE)).is_none());
+    assert!(h.state().session.log.iter().any(|entry| entry.message.contains("MissingLeg")));
+}
+
+#[test]
+fn usd_warnings_follow_the_stored_mesh_and_leave_with_it() {
+    let scene = format!("{TRIANGLE}{OMITTED}");
+    let session = Session::from_mesh_bytes("scene.USD", scene.as_bytes(), 128, "scene").unwrap();
+    let mut h = harness(Session::from_project_bytes(&session.to_project_bytes().unwrap()).unwrap());
+    h.get(by().label_contains("MissingLeg"));
+    h.state_mut().run("file.reimportMesh", json!({})).unwrap();
+    h.run_steps(4);
+    assert_eq!(h.query_all(by().label_contains(TITLE)).count(), 1);
+    let clean = Session::from_mesh_bytes("plain.usda", TRIANGLE.as_bytes(), 128, "plain").unwrap();
+    h.state_mut().session.switch_to(clean);
+    h.run_steps(4);
+    assert!(h.query(by().label_contains(TITLE)).is_none(), "generating UVs alone does not mean USD content was skipped");
+}

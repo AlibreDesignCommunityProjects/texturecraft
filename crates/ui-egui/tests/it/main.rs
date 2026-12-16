@@ -82,6 +82,7 @@ mod named_layouts;
 mod nav_buttons;
 mod new_project_baked_maps;
 mod new_project_window;
+mod usd_warnings;
 mod output_templates;
 mod paint_hint_lines;
 mod paint_tool_tabs;
