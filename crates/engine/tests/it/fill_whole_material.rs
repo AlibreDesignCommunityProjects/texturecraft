@@ -24,6 +24,59 @@ fn channels(s: &Session, id: u64) -> Vec<Channel> {
 }
 
 #[test]
+fn material_blend_paints_and_exports_one_weight_and_survives_reload() {
+    let mut s = session();
+    let before = s.doc.project.clone();
+    let command = json!({"base": "steel", "overlay": "copper"});
+    let reply = execute(&mut s, "material.blend", &command).unwrap();
+    let top = LayerId(reply["overlay"].as_u64().unwrap());
+    assert_eq!(s.selected_layer(), Some(top));
+    assert_eq!(s.target, texturecraft_engine::StackTarget::Mask);
+    assert_eq!(s.doc.project.layer(top).unwrap().children().len(), 2);
+    execute(&mut s, "edit.undo", &Value::Null).unwrap();
+    assert_eq!(s.doc.project.texture_sets, before.texture_sets);
+    assert_eq!(s.doc.project.layers, before.layers);
+    execute(&mut s, "material.blend", &command).unwrap();
+    s.update();
+    let sample = |s: &Session, channel| s.caches[0].composite.value(channel, 64, 64)[0];
+    let steel = sample(&s, Channel::BaseColor);
+    assert!((0.52..=0.57).contains(&steel), "{steel}");
+    assert_eq!(sample(&s, Channel::BlendingMask), 0.0);
+    execute(&mut s, "tool.paint", &Value::Null).unwrap();
+    execute(&mut s, "tool.brush", &json!({"size": 20, "hardness": 100})).unwrap();
+    execute(&mut s, "tool.material", &json!({"maskValue": 0.5})).unwrap();
+    execute(&mut s, "tool.strokeUv", &json!({"points": [[0.5, 0.5], [0.5, 0.5]]})).unwrap();
+    s.update();
+    let mixed = sample(&s, Channel::BaseColor);
+    assert!((0.70..=0.77).contains(&mixed), "{mixed}");
+    assert!((sample(&s, Channel::BlendingMask) - 0.5).abs() < 0.01);
+    let mut loaded = Session::from_project_bytes(&s.to_project_bytes().unwrap()).unwrap();
+    loaded.update();
+    assert_eq!(sample(&loaded, Channel::BaseColor), mixed);
+    assert_eq!(sample(&loaded, Channel::BlendingMask), sample(&s, Channel::BlendingMask));
+    let dir = tempfile::tempdir().unwrap();
+    let export = execute(&mut loaded, "file.exportTextures", &json!({"dir": dir.path(), "preset": "Separate maps"})).unwrap();
+    let path = export["files"].as_array().unwrap().iter().filter_map(Value::as_str).find(|s| s.contains("blendingMask")).expect("mask image");
+    let mask = image::open(path).unwrap().to_luma8();
+    assert!(matches!(mask.get_pixel(64, 64)[0], 127 | 128));
+    assert_eq!(mask.get_pixel(4, 4)[0], 0);
+}
+
+#[test]
+fn material_blend_rejects_invalid_materials_and_active_strokes_before_adding_channels() {
+    let mut s = session();
+    let before = s.doc.project.clone();
+    for invalid in [json!({"base": "missing", "overlay": "copper"}), json!({"base": "steel", "overlay": "steel_painted_worn"})] {
+        assert!(execute(&mut s, "material.blend", &invalid).is_err());
+    }
+    s.update();
+    s.begin_stroke_uv([0.5, 0.5].into(), 1.0).unwrap();
+    assert!(execute(&mut s, "material.blend", &json!({"base": "steel", "overlay": "copper"})).is_err());
+    assert!(s.stroke_active());
+    assert_eq!(s.doc.project, before);
+}
+
+#[test]
 fn a_fill_takes_one_whole_material_names_it_and_forgets_it_once_a_channel_is_set_alone() {
     let mut s = session();
     let id = layer(execute(&mut s, "layer.add.fill", &json!({"color": [1.0, 0.0, 0.0]})).unwrap());

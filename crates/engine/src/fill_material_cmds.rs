@@ -2,8 +2,8 @@
 
 use std::collections::BTreeMap;
 
-use serde_json::Value;
-use texturecraft_core::{Channel, EffectKind, Fill, LayerKind, Project, Source};
+use serde_json::{Value, json};
+use texturecraft_core::{Channel, EffectKind, Fill, Layer, LayerId, LayerKind, Mask, MaskBackground, Project, Source};
 
 use crate::commands::{CommandSpec, bad, has_layer, strp};
 use crate::layer_cmds::{FillTarget, fill_mut, fill_target};
@@ -15,6 +15,14 @@ const CMD: &str = "layer.fill.material";
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![cmd!(
+        "material.blend",
+        "Blend two materials",
+        [],
+        None,
+        "{base, overlay: two plain built-in material IDs} — add two folders to the active set and select the overlay mask. Paint white to reveal it. Separate maps exports the weight in blendingMask",
+        crate::commands::always,
+        blend_materials
+    ), cmd!(
         "layer.fill.material",
         "Set fill material",
         [],
@@ -28,6 +36,61 @@ pub fn specs() -> Vec<CommandSpec> {
 /// The built-in materials a fill can hold whole: the plain ones (smart materials are folders of layers)
 pub fn whole_materials() -> impl Iterator<Item = &'static SmartMaterial> {
     MATERIALS.iter().filter(|material| !material.smart)
+}
+
+/// Keep the material and its export weight under the same mask, even after a fill is replaced
+fn material_folder(project: &mut Project, ts: usize, material: &SmartMaterial, overlay: bool) -> Result<LayerId> {
+    let channels = project.texture_set(ts)?.channel_list();
+    let mut surface = whole_fill(project, material, &channels)?;
+    surface.material = Some(material.id.to_owned());
+    let mut enabled = Vec::new();
+    for &channel in surface.sources.keys() {
+        if Channel::LOBES.contains(&channel) {
+            project.texture_set_mut(ts)?.add_channel(channel);
+        }
+        if project.texture_set(ts)?.has_channel(channel) {
+            enabled.push(channel);
+        }
+    }
+
+    let id = project.alloc_id();
+    let name = if overlay { "Overlay material" } else { "Base material" };
+    let mut folder = Layer::new(id, name, LayerKind::folder(), &project.texture_set(ts)?.channel_list());
+    if overlay {
+        folder.mask = Some(Mask::new(MaskBackground::Black));
+    }
+    project.insert_layer(ts, folder, None, false)?;
+
+    let fill = Layer::new(project.alloc_id(), material.label, LayerKind::Fill(surface), &enabled);
+    project.insert_layer(ts, fill, Some(id), true)?;
+    let value = if overlay { 1.0 } else { 0.0 };
+    let sources = BTreeMap::from([(Channel::BlendingMask, Source::Uniform([value; 3]))]);
+    let weight = Fill { sources, ..Fill::default() };
+    let layer = Layer::new(project.alloc_id(), "Blending mask", LayerKind::Fill(weight), &[Channel::BlendingMask]);
+    project.insert_layer(ts, layer, Some(id), true)?;
+    Ok(id)
+}
+
+fn blend_materials(session: &mut Session, params: &Value) -> Result<Value> {
+    const BLEND: &str = "material.blend";
+    if session.stroke_active() || session.quick_mask.editing {
+        return Err(bad(BLEND, "finish the stroke or quick mask before blending materials"));
+    }
+    let plain = |key| {
+        strp(params, key).and_then(find).filter(|m| !m.smart).ok_or_else(|| bad(BLEND, format!("`{key}` must name a plain built-in material")))
+    };
+    let (base, overlay) = (plain("base")?, plain("overlay")?);
+    let ts = session.ts();
+    let (lower, upper) = session.edit("Blend two materials", |s| {
+        let project = &mut s.doc.project;
+        project.texture_set_mut(ts)?.add_channel(Channel::BlendingMask);
+        let lower = material_folder(project, ts, base, false)?;
+        let upper = material_folder(project, ts, overlay, true)?;
+        Ok((lower, upper))
+    })?;
+    session.select_one(ts, upper);
+    session.target = crate::StackTarget::Mask;
+    Ok(json!({"base": lower.0, "overlay": upper.0}))
 }
 
 fn set_material(session: &mut Session, params: &Value) -> Result<Value> {

@@ -972,6 +972,15 @@ with `material.apply` instead. The command rejects linked MaterialCraft fills. T
 `project.inspect` shows it as `material`) until a channel's source is set on its own with
 `layer.fill.set`. A plain material added from the shelf names its fill the same way.
 
+## Blend two materials
+
+`material.blend {"base":"steel","overlay":"copper"}` adds two folders at the top of the active texture set in one undo step.
+Choose two plain materials from the shelf. Each folder holds an editable material fill and a constant value for the
+Blending mask channel. The command returns the folder IDs as `base` and `overlay` and selects the black mask on the overlay.
+Paint white there to reveal the overlay, gray for a mix or black for the base. Finish any stroke or quick mask first.
+Separate maps writes the resulting weight as a grayscale image. The two folders cover any previous Blending mask output
+while visible. The underlying layers stay in the stack.
+
 ## Folders, effect blending and masks
 
 - `folder.contents.set {layer?, scale?, rotation?}` lays a Scale (multiplying every fill's tiling inside)

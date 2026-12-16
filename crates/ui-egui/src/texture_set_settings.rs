@@ -107,6 +107,44 @@ fn general(app: &mut TextureCraftApp, sheet: &mut PropertySheet<'_>, ts: usize, 
 
     // The project has one shader: the list holds it
     sheet.dropdown(tr("Shader Instance"), 0, &[0], |_| tr(INSTANCE_NAME).to_owned(), None);
+    blend_materials(app, sheet, ts);
+}
+
+/// Choose two ordinary shelf fills for the active set and start painting their shared blend
+fn blend_materials(app: &mut TextureCraftApp, sheet: &mut PropertySheet<'_>, ts: usize) {
+    let key = sheet.ui.make_persistent_id(("material_blend", app.session.log_id, ts));
+    let mut pair = sheet.ui.data(|d| d.get_temp::<[&'static str; 2]>(key));
+    if sheet.wide_button(ic::STACK, tr("Blend two materials"), pair.is_some()).clicked() {
+        pair = if pair.is_some() { None } else { Some(["steel", "copper"]) };
+    }
+    let Some(mut pair) = pair else {
+        sheet.ui.data_mut(|d| d.remove::<[&'static str; 2]>(key));
+        return;
+    };
+
+    for (i, label) in [tr("Base material"), tr("Overlay material")].into_iter().enumerate() {
+        let name = texturecraft_engine::materials::find(pair[i]).map_or(pair[i], |m| tr(m.label));
+        let button = sheet.button(ic::SPHERE, &trf("{role} · {name}", &[("role", &label), ("name", &name)]));
+        let popup = key.with(i);
+        if button.clicked() {
+            resource_picker::toggle(sheet.ui.ctx(), popup);
+        }
+        if let Some(picked) = resource_picker::show(&button, popup, &mut app.thumbs, Some(&pair[i]), true, crate::fill_material_panel::material_tabs) {
+            pair[i] = picked;
+        }
+    }
+
+    sheet.ui.label(tr("Paint white on the overlay mask to reveal it. Export the Blending mask channel with Separate maps."));
+    if app.session.doc.project.texture_sets[ts].has_channel(Channel::BlendingMask) {
+        sheet.ui.label(tr("The new folders will cover the current Blending mask output."));
+    }
+    if sheet.button(ic::PLUS, tr("Add material folders")).clicked()
+        && app.run("material.blend", json!({"base": pair[0], "overlay": pair[1]})).is_some()
+    {
+        sheet.ui.data_mut(|d| d.remove::<[&'static str; 2]>(key));
+    } else {
+        sheet.ui.data_mut(|d| d.insert_temp(key, pair));
+    }
 }
 
 /// Add or remove channels, a row per channel (name, format and its list, ×), then how they mix

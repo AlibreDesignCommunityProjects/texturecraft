@@ -3875,6 +3875,32 @@ pub(crate) mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
+    fn material_blend_updates_the_display_texture_when_the_mask_is_painted() {
+        use texturecraft_render::readback::Readback;
+        let Ok(mut gpu) = Headless::for_tests() else { return };
+        let mut session = Session::new_project("Material blend", primitives::plane(1.0, 1), "builtin:plane", None, 128).unwrap();
+        execute(&mut session, "material.blend", &json!({"base":"steel", "overlay":"copper"})).unwrap();
+        let mut link = link();
+        link.gpu_composite_enabled = true;
+        let mut draw = |session: &mut Session| {
+            let scene = link.sync(session, None, None, 0, 0.0);
+            let (_, errors, waiting) = scene.apply_display(&mut gpu.renderer, &gpu.device, &gpu.queue);
+            assert!(errors.is_empty() && !waiting, "{errors:?}");
+            Readback::blocking(&gpu.device, &gpu.queue, gpu.renderer.display_textures()[0][0]).unwrap().2
+        };
+        let base = draw(&mut session);
+        execute(&mut session, "tool.material", &json!({"maskValue":1.0})).unwrap();
+        execute(&mut session, "tool.brush", &json!({"size": 20, "hardness": 100})).unwrap();
+        session.begin_stroke_uv([0.5, 0.5].into(), 1.0).unwrap();
+        session.end_stroke().unwrap();
+        let painted = draw(&mut session);
+        let center = 4 * (64 * 128 + 64);
+        assert!(painted[center] > base[center], "the copper overlay reaches the center");
+        assert_eq!(&painted[..4], &base[..4], "steel remains outside the stroke");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
     fn solid_fill_hides_the_lower_material_until_its_mask_reveals_it() {
         use texturecraft_render::readback::Readback;
         let Ok(mut gpu) = Headless::for_tests() else { return };
