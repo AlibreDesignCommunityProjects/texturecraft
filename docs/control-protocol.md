@@ -25,6 +25,16 @@ index}` reorders an effect within its stack (0 = bottom) and `effect.duplicate {
 one just above itself. `effect.moveUp {effect?}` / `effect.moveDown {effect?}` move the named (or
 selected) effect one place and reply `{moved}` (false at that end). `effect.copy {effect?}` and `effect.cut {effect?}` put an effect on the
 layer clipboard, and `effect.paste {layer?, target?}` adds it to another layer's content or mask.
+
+On color content, `effect.add.levels` and `effect.set` accept `rgb` with `red`, `green`, or
+`blue` entries. Each entry takes any of `inLow`, `inHigh`, `gamma`, `outLow`, and `outHigh`.
+For example, `effect.set {"effect": 12, "rgb": {"blue": {"outLow": 0.15}}}` lifts the blue
+shadows. Omitted fields keep their values and `"blue": null` resets blue. The top-level
+handles still set the combined curve, applied after the three component curves. The
+existing `clamp` setting applies to the combined and modified component curves.
+`project.inspect` reports the component curves in `rgb` alongside the combined
+`levels` array. Masks and scalar channels use the combined curve.
+
 `layer.select {layers: [id], layer?}` selects several layers of one texture set at once (`layer`
 is the active one), and `{layer, range: true}` / `{layer, toggle: true}` do what Shift+click and
 Ctrl+click do in the Layers panel. `layer.select {layer, target}` takes `content`, `mask`, or

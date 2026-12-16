@@ -7,7 +7,7 @@ use crate::i18n::n_;
 use crate::theme::{AXIS_COLORS, Tokens};
 
 /// A levels histogram's view: the three colours, all pooled, one colour, or luminance
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) enum LevelsDisplay {
     #[default]
     Colors,
@@ -21,6 +21,16 @@ pub(crate) enum LevelsDisplay {
 impl LevelsDisplay {
     pub(crate) const ALL: [LevelsDisplay; 6] =
         [LevelsDisplay::Colors, LevelsDisplay::Rgb, LevelsDisplay::Red, LevelsDisplay::Green, LevelsDisplay::Blue, LevelsDisplay::Luminance];
+
+    /// The component being edited, or none for the combined Levels curve
+    pub(crate) fn component(self) -> Option<usize> {
+        match self {
+            Self::Red => Some(0),
+            Self::Green => Some(1),
+            Self::Blue => Some(2),
+            Self::Colors | Self::Rgb | Self::Luminance => None,
+        }
+    }
 
     /// Its word on the display switch, untranslated (short words of the reference's switch)
     pub(crate) fn word(self) -> &'static str {
