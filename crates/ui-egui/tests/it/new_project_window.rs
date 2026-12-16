@@ -161,6 +161,16 @@ fn create_waits_for_a_mesh_file() {
 }
 
 #[test]
+fn tangent_space_per_fragment_is_checked_and_disabled() {
+    let h = harness();
+
+    let node = h.get_by_role_and_label(Role::CheckBox, "Compute tangent space per fragment");
+    let checkbox = node.accesskit_node();
+    assert!(checkbox.is_disabled(), "it cannot be changed yet");
+    assert_eq!(checkbox.toggled(), Some(egui::accesskit::Toggled::True));
+}
+
+#[test]
 fn settings_not_available_yet_are_disabled_with_a_hint() {
     let mut h = harness();
     let unavailable = [
