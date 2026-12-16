@@ -1,6 +1,6 @@
-//! The five handles of the levels editor and how each one reads and moves a [`Levels`]
+//! The five handles of the levels editor and how each one reads and moves a [`LevelsCurve`]
 
-use texturecraft_engine::core::Levels;
+use texturecraft_engine::core::LevelsCurve;
 
 use crate::i18n::tr;
 
@@ -33,7 +33,7 @@ impl LevelsHandle {
     }
 
     /// The stored value, before display rounding
-    pub fn value(self, levels: &Levels) -> f32 {
+    pub fn value(self, levels: &LevelsCurve) -> f32 {
         match self {
             LevelsHandle::InputLow => levels.in_low,
             LevelsHandle::Gamma => levels.gamma,
@@ -44,7 +44,7 @@ impl LevelsHandle {
     }
 
     /// Where the handle sits along its track (0 left, 1 right); gamma 1 is halfway between the input handles
-    pub fn position(self, levels: &Levels) -> f32 {
+    pub fn position(self, levels: &LevelsCurve) -> f32 {
         match self {
             LevelsHandle::Gamma => levels.in_low + input_span(levels) * 0.5f32.powf(levels.gamma),
             _ => self.value(levels),
@@ -53,7 +53,7 @@ impl LevelsHandle {
     }
 
     /// Moves the handle to `position` along its track (see [`Self::position`])
-    pub fn set_position(self, levels: &mut Levels, position: f32) {
+    pub fn set_position(self, levels: &mut LevelsCurve, position: f32) {
         let value = match self {
             LevelsHandle::Gamma => {
                 let span = input_span(levels).max(f32::EPSILON);
@@ -66,13 +66,13 @@ impl LevelsHandle {
     }
 
     /// Allowed values enforce ordered inputs and preserve inverted outputs
-    pub fn value_range(self, levels: &Levels) -> std::ops::RangeInclusive<f32> {
+    pub fn value_range(self, levels: &LevelsCurve) -> std::ops::RangeInclusive<f32> {
         let (neighbour, is_lower) = match self {
             LevelsHandle::InputLow => (levels.in_high, true),
             LevelsHandle::InputHigh => (levels.in_low, false),
             LevelsHandle::OutputLow => (levels.out_high, levels.out_low <= levels.out_high),
             LevelsHandle::OutputHigh => (levels.out_low, levels.out_high < levels.out_low),
-            LevelsHandle::Gamma => return Levels::GAMMA_RANGE,
+            LevelsHandle::Gamma => return LevelsCurve::GAMMA_RANGE,
         };
 
         // Invalid project values must not become NaN clamp bounds
@@ -85,7 +85,7 @@ impl LevelsHandle {
     }
 
     /// Sets a finite value without crossing the neighbouring endpoint
-    pub fn set_value(self, levels: &mut Levels, value: f32) {
+    pub fn set_value(self, levels: &mut LevelsCurve, value: f32) {
         if !value.is_finite() {
             return;
         }
@@ -102,6 +102,6 @@ impl LevelsHandle {
     }
 }
 
-fn input_span(levels: &Levels) -> f32 {
+fn input_span(levels: &LevelsCurve) -> f32 {
     (levels.in_high - levels.in_low).max(0.0)
 }

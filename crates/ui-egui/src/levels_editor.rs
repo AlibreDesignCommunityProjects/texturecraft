@@ -1,7 +1,7 @@
 //! Levels handles over a histogram; a handle opens labelled fields for exact values
 
 use egui::{Color32, CursorIcon, Id, Pos2, Rect, Response, Sense, Stroke, Ui, WidgetInfo, pos2, vec2};
-use texturecraft_engine::core::Levels;
+use texturecraft_engine::core::LevelsCurve;
 
 use crate::exact_entry_open::ExactEntryOpen;
 use crate::i18n::tr;
@@ -50,7 +50,7 @@ const VALUE_DECIMALS: usize = 3;
 const VALUE_SPACING: f32 = 2.0;
 
 /// Edits `levels` over the histograms in `series` (counts and colour, drawn in order); `Some(merge)` per change, `merge` true for a drag's later frames
-pub fn levels_editor(ui: &mut Ui, id_salt: impl std::hash::Hash + std::fmt::Debug, series: &[(&[u32], Color32)], levels: &mut Levels) -> Option<bool> {
+pub fn levels_editor(ui: &mut Ui, id_salt: impl std::hash::Hash + std::fmt::Debug, series: &[(&[u32], Color32)], levels: &mut LevelsCurve) -> Option<bool> {
     let height = EDITOR_HEIGHT;
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     let histogram_top = rect.top() + VALUE_ROW_HEIGHT + HANDLE_HEIGHT;
@@ -215,7 +215,7 @@ fn shown_value(value: f32) -> String {
 }
 
 /// Where `handle`'s value of `size` goes: over an input handle, under an output one, inside `rect`
-fn value_rect(rect: Rect, handle: LevelsHandle, levels: &Levels, size: egui::Vec2) -> Rect {
+fn value_rect(rect: Rect, handle: LevelsHandle, levels: &LevelsCurve, size: egui::Vec2) -> Rect {
     let x = track_x(&track(rect), handle.position(levels));
     let top = handle_top(rect, handle);
     let placed = if LevelsHandle::INPUT.contains(&handle) {
@@ -273,7 +273,7 @@ fn bucket_segments(bars: &[(u32, Color32)]) -> Vec<(u32, u32, Color32)> {
 }
 
 /// Each handle filled with its gray, the active one on top, and its value beside it, overlapping values left out
-fn paint_handles_and_values(ui: &Ui, rect: Rect, responses: &[(LevelsHandle, Response)], levels: &Levels) {
+fn paint_handles_and_values(ui: &Ui, rect: Rect, responses: &[(LevelsHandle, Response)], levels: &LevelsCurve) {
     let track = track(rect);
     let tokens = Tokens::get(ui.ctx());
     let painter = ui.painter();
@@ -333,7 +333,7 @@ fn handle_outline(x: f32, top: f32, points_down: bool) -> Vec<Pos2> {
 }
 
 /// Arrow keys move along the track; accessibility increment/decrement change the numeric value
-fn handle_keys(ui: &Ui, response: &Response, handle: LevelsHandle, levels: &mut Levels) -> Option<bool> {
+fn handle_keys(ui: &Ui, response: &Response, handle: LevelsHandle, levels: &mut LevelsCurve) -> Option<bool> {
     use egui::accesskit::{Action, ActionData};
 
     let mut next = *levels;
@@ -366,7 +366,7 @@ fn handle_keys(ui: &Ui, response: &Response, handle: LevelsHandle, levels: &mut 
 }
 
 /// Exact entry commits on Enter or focus loss; invalid input stays editable and Escape cancels
-fn number_field(ui: &mut Ui, id: Id, label: Id, handle: LevelsHandle, levels: &mut Levels, focus: bool, cancel: bool) -> (Option<bool>, bool) {
+fn number_field(ui: &mut Ui, id: Id, label: Id, handle: LevelsHandle, levels: &mut LevelsCurve, focus: bool, cancel: bool) -> (Option<bool>, bool) {
     let shown = handle.value(levels).to_string();
     let (mut text, mut invalid) = ui.data(|data| data.get_temp::<(String, bool)>(id)).unwrap_or_else(|| (shown.clone(), false));
     if focus || cancel {
@@ -438,7 +438,7 @@ mod tests {
     #[test]
     fn switching_effects_releases_old_field_and_drag_state() {
         let context = egui::Context::default();
-        let mut levels = Levels::default();
+        let mut levels = LevelsCurve::default();
         for effect in 0..100 {
             context
                 .run_ui(egui::RawInput::default(), |ui| {

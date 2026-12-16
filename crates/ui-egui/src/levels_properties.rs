@@ -1,8 +1,9 @@
-//! Properties of a levels effect: its caption, the channel it remaps (content), the levels editor over the histogram, the histogram's view (colour channels), then Reset, Auto, Invert and Clamp
+//! Properties of a levels effect: the remapped channel, histogram and curve, and scoped actions
 
 use egui::Ui;
+use egui_phosphor::regular as ic;
 use serde_json::json;
-use texturecraft_engine::core::{Channel, ChannelKind, Layer, LayerId, Levels};
+use texturecraft_engine::core::{Channel, ChannelKind, Layer, LayerId, Levels, LevelsCurve};
 use texturecraft_engine::{HistogramRequest, PanelHistogram};
 
 use crate::TextureCraftApp;
@@ -32,13 +33,17 @@ pub(crate) fn levels_properties(app: &mut TextureCraftApp, ui: &mut Ui, layer: &
     let mut display = if shows_colors { ui.data(|data| data.get_temp(display_id)).unwrap_or_default() } else { LevelsDisplay::Luminance };
     let tokens = Tokens::get(ui.ctx());
 
-    let mut edited = *levels;
+    let curve_for = |view: LevelsDisplay| view.component().map_or_else(|| levels.combined(), |component| levels.rgb[component]);
+    let mut edited = curve_for(display);
     let mut edit = None;
+    let mut reset_all = false;
     PropertySheet::show(ui, ("levels_sheet", effect_id.0), |sheet| {
         let target = if is_content { affects_name(levels.affects) } else { tr("Mask").to_string() };
         sheet.section(&trf("Levels - {target}", &[("target", &target)]), false);
         if is_content && let (Some(Some(picked)), _) = sheet.dropdown(tr("Affects"), levels.affects, &choices, affects_name, None) {
+            app.histograms.cancel_auto();
             app.run("effect.set", json!({"effect": effect_id.0, "affects": picked.id()}));
+            return;
         }
 
         let request = HistogramRequest::Levels(effect_id, channel);
@@ -47,13 +52,16 @@ pub(crate) fn levels_properties(app: &mut TextureCraftApp, ui: &mut Ui, layer: &
             _ => None,
         };
         let series = histogram.as_ref().map(|histogram| display.series(histogram, &tokens)).unwrap_or_default();
-        edit = sheet.embed(|ui| levels_editor(ui, effect_id, &series, &mut edited));
+        edit = sheet.embed(|ui| levels_editor(ui, (effect_id, display), &series, &mut edited));
         if shows_colors {
             let words = LevelsDisplay::ALL.map(|view| tr(view.word()));
             let tints = LevelsDisplay::ALL.map(LevelsDisplay::tints);
+            let modified = LevelsDisplay::ALL.map(|view| view.component().is_some_and(|component| levels.rgb[component] != LevelsCurve::default()));
             let chosen = LevelsDisplay::ALL.iter().position(|view| *view == display).unwrap_or_default();
-            if let Some(view) = sheet.wide_switch(&words, chosen, &tints).and_then(|index| LevelsDisplay::ALL.get(index).copied()) {
+            if let Some(view) = sheet.wide_switch(&words, chosen, &tints, &modified).and_then(|index| LevelsDisplay::ALL.get(index).copied()) {
                 display = view;
+                edited = curve_for(view);
+                edit = None;
                 sheet.ui.data_mut(|data| data.insert_temp(display_id, view));
             }
         }
@@ -65,7 +73,7 @@ pub(crate) fn levels_properties(app: &mut TextureCraftApp, ui: &mut Ui, layer: &
         let (reset, auto, invert) = (tr("Reset"), tr("Auto"), tr("Invert"));
 
         // In RESET_ACTION, AUTO_ACTION, INVERT_ACTION order
-        let buttons = [(reset, edited != edited.reset()), (auto, auto_range.is_some() || counts_pending), (invert, true)];
+        let buttons = [(reset, edited != LevelsCurve::default()), (auto, auto_range.is_some() || counts_pending), (invert, true)];
         let actions = sheet.action_row(&buttons, tr("Clamp"), &mut clamp);
         let action = actions.clicked.or(apply_auto.then_some(AUTO_ACTION));
         match (action, auto_range) {
@@ -73,7 +81,7 @@ pub(crate) fn levels_properties(app: &mut TextureCraftApp, ui: &mut Ui, layer: &
                 app.histograms.request_auto(&app.session, request, display);
                 sheet.ui.ctx().request_repaint();
             }
-            (Some(RESET_ACTION), _) => edited = edited.reset(),
+            (Some(RESET_ACTION), _) => edited = LevelsCurve::default(),
             (Some(AUTO_ACTION), Some((low, high))) => (edited.in_low, edited.in_high) = (low, high),
             (Some(INVERT_ACTION), _) => std::mem::swap(&mut edited.out_low, &mut edited.out_high),
             _ => {}
@@ -84,18 +92,32 @@ pub(crate) fn levels_properties(app: &mut TextureCraftApp, ui: &mut Ui, layer: &
         if actions.toggled {
             app.run("effect.set", json!({"effect": effect_id.0, "clamp": clamp}));
         }
+        if shows_colors {
+            reset_all = sheet.button_enabled(ic::ARROW_CLOCKWISE, tr("Reset all"), false, *levels != levels.reset()).clicked();
+        }
     });
 
-    // Auto or Invert with nothing to change would add an empty undo step
-    if let Some(merge) = edit
-        && edited != *levels
+    let (mut params, merge) = if reset_all {
+        let mut params = json!(LevelsCurve::default());
+        let defaults = Levels::RGB_COMPONENTS.into_iter().map(|name| (name.to_owned(), serde_json::Value::Null)).collect();
+        params["rgb"] = serde_json::Value::Object(defaults);
+        (params, false)
+    } else if let Some(merge) = edit
+        && edited != curve_for(display)
     {
-        let Levels { in_low, in_high, gamma, out_low, out_high, .. } = edited;
-        app.run(
-            "effect.set",
-            json!({"effect": effect_id.0, "inLow": in_low, "inHigh": in_high, "gamma": gamma, "outLow": out_low, "outHigh": out_high, "merge": merge}),
-        );
-    }
+        let params = match display.component() {
+            Some(index) => json!({"rgb": {(Levels::RGB_COMPONENTS[index]): edited}}),
+            None => json!(edited),
+        };
+        (params, merge)
+    } else {
+        return;
+    };
+
+    params["effect"] = json!(effect_id.0);
+    params["merge"] = json!(merge);
+    app.histograms.cancel_auto();
+    app.run("effect.set", params);
 }
 
 /// What a content levels can remap: its texture set's channels but normal maps (levels pass them through); levels from before the choice first, remapping all of them

@@ -4597,7 +4597,13 @@ impl<'a, 'b> Texel<'a, 'b> {
                 None => (value, coverage),
             },
             EffectKind::Levels(levels) => match Channel::ALL.get(chan_plan.ch) {
-                Some(&channel) if levels.remaps(channel) => (mix3(value, per_unit(chan_plan.kind, value, |x| levels.apply(x)), opacity), coverage),
+                Some(&channel) if levels.remaps(channel) => {
+                    let remapped = match chan_plan.kind {
+                        ChannelKind::Color => levels.apply_rgb(value),
+                        kind => per_unit(kind, value, |x| levels.apply(x)),
+                    };
+                    (mix3(value, remapped, opacity), coverage)
+                }
                 _ => (value, coverage),
             },
             // Baked lighting reads the texel's normal and occlusion, and lights the base color only

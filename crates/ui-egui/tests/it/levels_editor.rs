@@ -4,7 +4,7 @@ use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable, by};
 use serde_json::{Value, json};
-use texturecraft_engine::core::{Channel, EffectKind, LayerId, Levels};
+use texturecraft_engine::core::{Channel, EffectKind, LayerId, Levels, LevelsCurve};
 use texturecraft_engine::{HistogramRequest, PanelHistogram, Session, execute};
 use texturecraft_ui_egui::TextureCraftApp;
 
@@ -508,7 +508,7 @@ fn a_content_levels_picks_the_channel_it_affects() {
         assert!(harness.query_by(|node| node.role() == Role::RadioButton && node.label().as_deref() == Some(view)).is_some(), "{view} on the display switch");
     }
 
-    // The display switch only changes the view
+    // Selecting a component leaves the image and undo history alone
     let steps = undo_steps(&harness);
     harness.get_by(|node| node.role() == Role::RadioButton && node.label().as_deref() == Some("R")).click();
     harness.run_steps(SETTLE_FRAMES);
@@ -551,6 +551,62 @@ fn clamp_is_one_undo_step() {
     harness.run_steps(SETTLE_FRAMES);
 
     assert!(levels(&harness, effect).clamp);
+    assert_eq!(undo_steps(&harness), steps + 1);
+}
+
+#[test]
+fn rgb_levels_actions_follow_the_selected_curve() {
+    let (mut harness, effect) = content_levels_harness();
+    set_levels(&mut harness, effect, json!({"gamma": 1.5, "rgb": {"blue": {"outLow": 0.25}}}));
+    let before = levels(&harness, effect);
+
+    harness.get_by_role_and_label(Role::RadioButton, "R").click();
+    harness.run_steps(SETTLE_FRAMES);
+    let input = handle(&harness, "Input low");
+    drag(&mut harness, input, input + egui::vec2(25.0, 0.0));
+
+    let edited = levels(&harness, effect);
+    assert!(edited.rgb[0].in_low > 0.0);
+    assert_eq!(&edited.rgb[1..], &before.rgb[1..]);
+    assert_eq!(edited.combined(), before.combined());
+    assert!(harness.query_by_role_and_label(Role::RadioButton, "R, modified").is_some(), "the marker has a distinct accessible name");
+    assert!(harness.query_by_role_and_label(Role::RadioButton, "G").is_some(), "green has no marker");
+
+    let after_auto = apply_auto(&mut harness, effect);
+    assert!(after_auto.rgb[0].in_high - after_auto.rgb[0].in_low < 0.1, "red's narrow histogram drives Auto");
+    assert_eq!(&after_auto.rgb[1..], &before.rgb[1..]);
+    assert_eq!(after_auto.combined(), before.combined());
+
+    button(&harness, "Invert").click();
+    harness.run_steps(SETTLE_FRAMES);
+    assert_eq!(levels(&harness, effect).rgb[0].out_low, 1.0);
+    assert_eq!(levels(&harness, effect).combined(), before.combined());
+
+    button(&harness, "Reset").click();
+    harness.run_steps(SETTLE_FRAMES);
+    let reset = levels(&harness, effect);
+    assert_eq!(reset.rgb[0], LevelsCurve::default());
+    assert_eq!(&reset.rgb[1..], &before.rgb[1..]);
+    assert_eq!(reset.combined(), before.combined());
+    assert!(harness.query_by_role_and_label(Role::RadioButton, "R").is_some());
+
+    for view in ["RGB", "Lum", "Colors"] {
+        harness.get_by_role_and_label(Role::RadioButton, view).click();
+        harness.run_steps(SETTLE_FRAMES);
+        let current = levels(&harness, effect);
+
+        button(&harness, "Invert").click();
+        harness.run_steps(SETTLE_FRAMES);
+
+        let inverted = levels(&harness, effect);
+        assert_eq!(inverted.rgb, reset.rgb, "{view} preserves the component curves");
+        assert_eq!((inverted.out_low, inverted.out_high), (current.out_high, current.out_low), "{view} edits the combined curve");
+    }
+
+    let steps = undo_steps(&harness);
+    button(&harness, "Reset all").click();
+    harness.run_steps(SETTLE_FRAMES);
+    assert_eq!(levels(&harness, effect), before.reset());
     assert_eq!(undo_steps(&harness), steps + 1);
 }
 

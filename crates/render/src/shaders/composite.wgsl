@@ -596,18 +596,32 @@ fn replace_color(op: Operation, c: vec3<f32>) -> vec3<f32> {
     return vec3(filter_unit(color.r), filter_unit(color.g), filter_unit(color.b));
 }
 
+fn remap_levels(x: f32, input: vec3<f32>, output: vec2<f32>, clamps: bool) -> f32 {
+    let range = input.y - input.x;
+    let between = (x - input.x) / select(1e-5, range, range > 0.0);
+    var t = between;
+    if clamps || (between >= 0.0 && between <= 1.0) {
+        t = pow(clamp(between, 0.0, 1.0), 1.0 / max(input.z, 1e-3));
+    }
+    return lerp(output.x, output.y, t);
+}
+
+// A bit for each modified component, with five parameter words per component
+fn component_levels(op: Operation, x: f32, component: u32) -> f32 {
+    if (op.ids.z & (1u << component)) == 0u {
+        return x;
+    }
+
+    let start = component * 5u;
+    let input = vec3(param(op, start), param(op, start + 1u), param(op, start + 2u));
+    let output = vec2(param(op, start + 3u), param(op, start + 4u));
+    return remap_levels(x, input, output, op.high.z > 0.5);
+}
+
 fn scalar_filter(op: Operation, x: f32) -> f32 {
     switch op.ids.y {
-        case 20u: {
-            // Levels: high.z is 1 when it clamps; unclamped, values outside the input range stay on the line through it
-            let range = op.low.y - op.low.x;
-            let between = (x - op.low.x) / select(1e-5, range, range > 0.0);
-            var t = between;
-            if op.high.z > 0.5 || (between >= 0.0 && between <= 1.0) {
-                t = pow(clamp(between, 0.0, 1.0), 1.0 / max(op.low.z, 1e-3));
-            }
-            return lerp(op.high.x, op.high.y, t);
-        }
+        // Levels: high.z is 1 when it clamps; unclamped, values outside the input range stay on the line through it
+        case 20u: { return remap_levels(x, op.low.xyz, op.high.xy, op.high.z > 0.5); }
 
         case 21u: { return 1.0 - x; }
         case 22u: {
@@ -682,6 +696,13 @@ fn effect_color(op: Operation, c: vec3<f32>, channel: u32, surface: Surface, bak
     }
 
     if channel == 0u || (channel >= 8u && channel <= 10u) {
+        if op.ids.y == 20u && op.ids.z != 0u {
+            return vec3(
+                scalar_filter(op, component_levels(op, c.r, 0u)),
+                scalar_filter(op, component_levels(op, c.g, 1u)),
+                scalar_filter(op, component_levels(op, c.b, 2u)),
+            );
+        }
         if op.ids.y == 29u { return vec3(dot(c, vec3(0.3, 0.59, 0.11))); }
         if op.ids.y == 31u { return hsl_adjust(c, op.low.xyz); }
         if op.ids.y == 32u {

@@ -495,9 +495,9 @@ fn uniform_blend(effect: &Effect) -> bool {
 }
 
 /// Whether a content effect lays onto each channel apart: per-channel blends, switched-off
-/// channels, or Levels remapping one channel only (`Levels::affects`).
+/// channels, or Levels that depend on which channel they remap.
 fn blends_per_channel(effect: &Effect) -> bool {
-    !uniform_blend(effect) || matches!(&effect.kind, EffectKind::Levels(levels) if levels.affects.is_some())
+    !uniform_blend(effect) || matches!(&effect.kind, EffectKind::Levels(levels) if levels.affects.is_some() || levels.has_component_curves())
 }
 
 /// A content filter's operation on `channel`: lowered with the channel's own blend and opacity
@@ -518,6 +518,12 @@ fn channel_filter(effect: &Effect, channel: Channel, procedural: &mut Procedural
     on_channel.off_channels.clear();
     if let EffectKind::Levels(levels) = &mut on_channel.kind {
         levels.affects = None;
+        if channel.kind() != ChannelKind::Color {
+            levels.rgb = [texturecraft_core::LevelsCurve::default(); 3];
+        } else if !channel.is_shaded() && levels.has_component_curves() {
+            // The material shader's color path only covers shaded channels
+            return None;
+        }
     }
     content_filter(&on_channel, procedural)
 }
@@ -1007,6 +1013,16 @@ fn point_effect(effect: &Effect, inputs: &mut ProceduralInputs) -> Option<Operat
         EffectKind::Levels(levels) => {
             // Unclamped Levels keep values outside the input range on the line through it
             op.high[..3].copy_from_slice(&[levels.out_low, levels.out_high, f32::from(u8::from(levels.clamp))]);
+            let mut curves = [[0.0; 5]; 3];
+            for (index, (values, curve)) in curves.iter_mut().zip(levels.rgb).enumerate() {
+                if curve != texturecraft_core::LevelsCurve::default() {
+                    op.ids[2] |= 1 << index;
+                    *values = [curve.in_low, curve.in_high, curve.gamma, curve.out_low, curve.out_high];
+                }
+            }
+            if op.ids[2] != 0 {
+                op.ext[0] = inputs.pack_params(curves.as_flattened())?;
+            }
             (20, [levels.in_low, levels.in_high, levels.gamma])
         }
         EffectKind::Filter(filter) => match filter {
@@ -2121,7 +2137,7 @@ mod procedural_tests {
         ];
 
         // Levels from older saves clamp; new ones keep values outside the input range on the line through it
-        let levels = |clamp| Levels { in_low: 0.38, in_high: 0.52, gamma: 1.6, out_low: 0.1, out_high: 0.85, affects: None, clamp };
+        let levels = |clamp| Levels { in_low: 0.38, in_high: 0.52, gamma: 1.6, out_low: 0.1, out_high: 0.85, clamp, ..Levels::default() };
         let kinds = filters.into_iter().map(EffectKind::Filter).chain([EffectKind::Levels(levels(true)), EffectKind::Levels(levels(false))]);
         gpu.renderer.set_texture_sets(&gpu.device, &gpu.queue, &[((SIZE, SIZE), 0)], 1);
 

@@ -269,7 +269,7 @@ mod tests {
     use texturecraft_compose::{BakedMaps, ImageRes, ImageStore, PixelStore};
     use texturecraft_core::{
         BakedMap, BlendMode, Channel, ChannelBlend, ColorSelection, CompareOp, CompareSource, ContentsOffset, Effect, EffectKind, Fill, Filter, Layer, LayerId,
-        LayerKind, Levels, Mask, MaskBackground, NormalFormat, Project, Projection, Sampling, SelectionBackground, Source, TextureSet,
+        LayerKind, Levels, LevelsCurve, Mask, MaskBackground, NormalFormat, Project, Projection, Sampling, SelectionBackground, Source, TextureSet,
     };
     use texturecraft_geom::primitives;
     use texturecraft_texel::{TILE, to_u16, to_u16_signed};
@@ -459,7 +459,7 @@ mod tests {
             effect.off_channels.extend(off.iter().copied());
             effect
         };
-        let levels = |affects| Levels { in_low: 0.2, in_high: 0.8, gamma: 1.6, out_low: 0.1, out_high: 0.85, affects, clamp: false };
+        let levels = |affects| Levels { in_low: 0.2, in_high: 0.8, gamma: 1.6, out_low: 0.1, out_high: 0.85, affects, ..Levels::default() };
         let invert = || EffectKind::Filter(Filter::Invert);
         let contrast = EffectKind::Filter(Filter::ContrastLuminosity { contrast: 0.4, luminosity: 0.05 });
         let material = EffectKind::Material(Fill {
@@ -522,6 +522,44 @@ mod tests {
             case.region = Some(CompositeRegion { min: [61, 57], max: [75, 73] });
             assert_matches_cpu(&mut gpu, &case, tolerance, label);
         }
+    }
+
+    #[test]
+    fn rgb_levels_and_combined_levels_match_the_cpu() {
+        let Some(mut gpu) = headless() else { return };
+        let mesh = Arc::new(primitives::plane(1.0, 1));
+        let (baked, images) = (BakedMaps::default(), ImageStore::default());
+        let mut red = Levels { affects: Some(Channel::BaseColor), ..Levels::default() };
+        red.rgb[0] = LevelsCurve { gamma: 2.0, ..LevelsCurve::default() };
+        let mut combined = Levels { in_low: 0.15, out_high: 0.8, clamp: true, ..red };
+        combined.rgb[1] = LevelsCurve { in_low: 0.1, in_high: 0.6, gamma: 0.8, out_low: 0.8, out_high: 0.2 };
+        combined.rgb[2] = LevelsCurve { out_low: 0.3, ..LevelsCurve::default() };
+
+        for (label, levels) in [("red alone", red), ("RGB then combined", combined)] {
+            let (project, pixels, _) = painted_layer(vec![effect(EffectKind::Levels(levels))], Vec::new());
+            let case = OracleCase::new(&project, &pixels, &baked, &images, &mesh);
+
+            assert_matches_cpu(&mut gpu, &case, Tolerance::POINT, label);
+        }
+    }
+
+    #[test]
+    fn rgb_levels_on_an_unshaded_color_require_cpu_composition() {
+        use texturecraft_core::ChannelFormat;
+
+        let channel = Channel::SpecularColor;
+        let mut levels = Levels { affects: Some(channel), ..Levels::default() };
+        levels.rgb[2].out_low = 0.25;
+        let (mut project, pixels, _) = painted_layer(vec![effect(EffectKind::Levels(levels))], Vec::new());
+
+        assert!(CompositeProgram::try_compile_region(&project, &pixels, 0, None).is_ok(), "an absent target does not need CPU composition");
+        project.texture_sets[0].channels.push((channel, ChannelFormat::default_for(channel)));
+
+        assert_eq!(
+            CompositeProgram::try_compile_region(&project, &pixels, 0, None).err(),
+            Some("A layer effect uses CPU compositing."),
+            "the GPU must refuse a color curve it cannot apply"
+        );
     }
 
     /// A lowering with a stage before its operation (the Gradient's input blur seam) laid on each

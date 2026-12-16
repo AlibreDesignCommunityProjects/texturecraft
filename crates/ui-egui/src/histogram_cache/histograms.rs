@@ -95,6 +95,10 @@ impl Histograms {
         self.counts.is_some() && self.auto.take().is_some()
     }
 
+    pub(crate) fn cancel_auto(&mut self) {
+        self.auto = None;
+    }
+
     pub(super) fn collect(&mut self) {
         let Some(job) = &self.job else { return };
         let result = match job.result.try_recv() {
