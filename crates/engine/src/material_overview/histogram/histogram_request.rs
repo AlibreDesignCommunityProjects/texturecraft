@@ -7,13 +7,14 @@ use super::{
 /// Sampled properties previews. Explicit engine histogram commands retain their original semantics.
 pub enum HistogramRequest {
     Levels(LayerId, Channel),
+    CombinedLevels(LayerId, Channel),
     Compare(LayerId),
 }
 
 impl HistogramRequest {
     pub(super) fn effect(self) -> LayerId {
         match self {
-            Self::Levels(effect, _) | Self::Compare(effect) => effect,
+            Self::Levels(effect, _) | Self::CombinedLevels(effect, _) | Self::Compare(effect) => effect,
         }
     }
 
@@ -55,11 +56,14 @@ impl HistogramRequest {
         session.caches.get(ts)?;
 
         let (_, effect) = project.effect(self.effect())?;
-        let compare = match effect.kind {
-            EffectKind::Compare { left, right, channel, value, .. } => {
-                Some((left, right, channel, if [left, right].contains(&CompareSource::Constant) { value.to_bits() } else { 0 }))
+        let (compare, levels_components) = match (self, &effect.kind) {
+            (Self::Compare(_), EffectKind::Compare { left, right, channel, value, .. }) => {
+                (Some((*left, *right, *channel, if [*left, *right].contains(&CompareSource::Constant) { value.to_bits() } else { 0 })), None)
             }
-            EffectKind::Levels(_) => None,
+            (Self::Levels(..), EffectKind::Levels(_)) => (None, None),
+            (Self::CombinedLevels(_, channel), EffectKind::Levels(levels)) if !mask && channel.kind() == ChannelKind::Color && levels.remaps(channel) => {
+                (None, Some((levels.rgb, levels.clamp)))
+            }
             _ => return None,
         };
 
@@ -96,7 +100,7 @@ impl HistogramRequest {
         let empty_bakes = Default::default();
         let baked = session.baked(ts).unwrap_or(&empty_bakes);
         let stack = StackKey::new(&cut, &session.doc.pixels, baked, &session.images, ts, roots)?;
-        let input = HistogramInput { stack, placement, compare };
+        let input = HistogramInput { stack, placement, compare, levels_components };
         drop(cut);
 
         if previous == Some(&input) {
@@ -173,6 +177,7 @@ impl HistogramRequest {
         }
         Ok(snap.with_reduced_inputs(|inputs, _| match self {
             Self::Levels(effect, channel) => texturecraft_compose::effect_histogram(inputs, effect, channel, 64).map(PanelHistogram::Levels),
+            Self::CombinedLevels(effect, channel) => texturecraft_compose::combined_levels_histogram(inputs, effect, channel, 64).map(PanelHistogram::Levels),
             Self::Compare(effect) => texturecraft_compose::compare_histograms(inputs, effect, 64).map(PanelHistogram::Compare),
         }))
     }

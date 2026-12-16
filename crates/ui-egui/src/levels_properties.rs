@@ -33,6 +33,14 @@ pub(crate) fn levels_properties(app: &mut TextureCraftApp, ui: &mut Ui, layer: &
     let mut display = if shows_colors { ui.data(|data| data.get_temp(display_id)).unwrap_or_default() } else { LevelsDisplay::Luminance };
     let tokens = Tokens::get(ui.ctx());
 
+    let has_rgb_curves = shows_colors && levels.has_component_curves();
+    let request_for = |view: LevelsDisplay| {
+        if has_rgb_curves && view.component().is_none() {
+            HistogramRequest::CombinedLevels(effect_id, channel)
+        } else {
+            HistogramRequest::Levels(effect_id, channel)
+        }
+    };
     let curve_for = |view: LevelsDisplay| view.component().map_or_else(|| levels.combined(), |component| levels.rgb[component]);
     let mut edited = curve_for(display);
     let mut edit = None;
@@ -46,8 +54,8 @@ pub(crate) fn levels_properties(app: &mut TextureCraftApp, ui: &mut Ui, layer: &
             return;
         }
 
-        let request = HistogramRequest::Levels(effect_id, channel);
-        let histogram = match app.histograms.show(&app.session, sheet.ui, request) {
+        let shown_request = request_for(display);
+        let histogram = match app.histograms.show(&app.session, sheet.ui, shown_request) {
             Some(PanelHistogram::Levels(histogram)) => Some(histogram),
             _ => None,
         };
@@ -66,7 +74,10 @@ pub(crate) fn levels_properties(app: &mut TextureCraftApp, ui: &mut Ui, layer: &
             }
         }
 
-        let auto_range = histogram.as_ref().and_then(|histogram| auto_input_range(display.auto_counts(histogram)));
+        let request = request_for(display);
+        // A tab can switch histogram stages after the current frame's chart was drawn
+        let histogram = histogram.filter(|_| request == shown_request);
+        let auto_range = histogram.and_then(|histogram| auto_input_range(display.auto_counts(histogram)));
         let counts_pending = histogram.is_none() && app.histograms.can_request_auto(&app.session, request);
         let apply_auto = app.histograms.take_auto(display);
         let mut clamp = levels.clamp;
@@ -75,9 +86,19 @@ pub(crate) fn levels_properties(app: &mut TextureCraftApp, ui: &mut Ui, layer: &
         // In RESET_ACTION, AUTO_ACTION, INVERT_ACTION order
         let buttons = [(reset, edited != LevelsCurve::default()), (auto, auto_range.is_some() || counts_pending), (invert, true)];
         let actions = sheet.action_row(&buttons, tr("Clamp"), &mut clamp);
-        let action = actions.clicked.or(apply_auto.then_some(AUTO_ACTION));
+        let input_changed = actions.toggled && matches!(request, HistogramRequest::CombinedLevels(..));
+        if actions.toggled {
+            if input_changed {
+                app.histograms.cancel_auto();
+            }
+            app.run("effect.set", json!({"effect": effect_id.0, "clamp": clamp}));
+        }
+
+        // An explicit Auto in the same pass as Clamp can request the newly committed input
+        let action = actions.clicked.or((apply_auto && !input_changed).then_some(AUTO_ACTION));
+        let auto_range = auto_range.filter(|_| !input_changed);
         match (action, auto_range) {
-            (Some(AUTO_ACTION), None) if counts_pending => {
+            (Some(AUTO_ACTION), None) if counts_pending || input_changed => {
                 app.histograms.request_auto(&app.session, request, display);
                 sheet.ui.ctx().request_repaint();
             }
@@ -88,9 +109,6 @@ pub(crate) fn levels_properties(app: &mut TextureCraftApp, ui: &mut Ui, layer: &
         }
         if action.is_some() {
             edit = Some(false);
-        }
-        if actions.toggled {
-            app.run("effect.set", json!({"effect": effect_id.0, "clamp": clamp}));
         }
         if shows_colors {
             reset_all = sheet.button_enabled(ic::ARROW_CLOCKWISE, tr("Reset all"), false, *levels != levels.reset()).clicked();

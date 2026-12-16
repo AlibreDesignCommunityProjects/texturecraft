@@ -192,6 +192,10 @@ fn sampled_mask_range(session: &Session, effect: LayerId) -> (f32, f32) {
 fn apply_auto(harness: &mut Harness<'_, TextureCraftApp>, effect: LayerId) -> Levels {
     let before = levels(harness, effect);
     button(harness, "Auto").click();
+    wait_for_levels_edit(harness, effect, before)
+}
+
+fn wait_for_levels_edit(harness: &mut Harness<'_, TextureCraftApp>, effect: LayerId, before: Levels) -> Levels {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     loop {
         harness.run_steps(1);
@@ -608,6 +612,45 @@ fn rgb_levels_actions_follow_the_selected_curve() {
     harness.run_steps(SETTLE_FRAMES);
     assert_eq!(levels(&harness, effect), before.reset());
     assert_eq!(undo_steps(&harness), steps + 1);
+}
+
+#[test]
+fn combined_auto_includes_the_color_after_its_component_curve() {
+    let (mut harness, effect) = content_levels_harness();
+    set_levels(&mut harness, effect, json!({"clamp": true, "rgb": {"red": {"outLow": 0.5}}}));
+    let configured = levels(&harness, effect);
+
+    let edited = apply_auto(&mut harness, effect);
+
+    // The fill's red 0.8 reaches the combined stage as 0.9
+    assert!((0.9..0.95).contains(&edited.in_high), "combined Auto fits the transformed red: {edited:?}");
+    assert!(edited.in_low <= 0.1, "the unchanged blue stays inside the combined range");
+    assert_eq!(edited.rgb, configured.rgb, "combined Auto leaves the component curves intact");
+}
+
+#[test]
+fn combined_auto_waits_for_clamp_changed_in_the_same_pass() {
+    let (mut harness, effect) = content_levels_harness();
+    set_levels(&mut harness, effect, json!({"rgb": {"red": {"inLow": 0.9, "outLow": 0.96}}}));
+    let previous = apply_auto(&mut harness, effect);
+    assert!(previous.in_high < 0.95, "the unclamped curve extrapolates below the output handle");
+    set_levels(&mut harness, effect, json!({"inHigh": 0.99}));
+    let configured = levels(&harness, effect);
+
+    let clamp = harness.get_by_role_and_label(Role::CheckBox, "Clamp").accesskit_node().locate();
+    let auto = button(&harness, "Auto").accesskit_node().locate();
+
+    // The harness normally runs a separate frame for each queued event
+    harness.input_mut().events.extend([clamp, auto].map(|(target_node, target_tree)| {
+        egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest { target_node, target_tree, action: egui::accesskit::Action::Click, data: None })
+    }));
+    harness.run_steps(1);
+    let after_click = levels(&harness, effect);
+    assert!(after_click.clamp);
+    assert_ne!(after_click.in_high, previous.in_high, "Auto cannot apply the old range while the new sample is pending");
+
+    let edited = wait_for_levels_edit(&mut harness, effect, Levels { clamp: true, ..configured });
+    assert!((0.96..0.985).contains(&edited.in_high), "explicit Auto fits the clamped sample: {edited:?}");
 }
 
 #[test]

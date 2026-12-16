@@ -975,14 +975,18 @@ impl Levels {
         !rgb_levels_are_default(&self.rgb)
     }
 
+    /// The color immediately before the combined curve
+    pub fn apply_rgb_components(&self, color: [f32; 3]) -> [f32; 3] {
+        std::array::from_fn(|index| {
+            let curve = self.rgb[index];
+            if curve == LevelsCurve::default() { color[index] } else { curve.apply(color[index], self.clamp) }
+        })
+    }
+
     /// Apply the modified component curves, then apply the combined curve to each result
     pub fn apply_rgb(&self, color: [f32; 3]) -> [f32; 3] {
         let combined = self.combined();
-        std::array::from_fn(|index| {
-            let curve = self.rgb[index];
-            let input = if curve == LevelsCurve::default() { color[index] } else { curve.apply(color[index], self.clamp) };
-            combined.apply(input, self.clamp)
-        })
+        self.apply_rgb_components(color).map(|input| combined.apply(input, self.clamp))
     }
 
     /// Whether these levels remap `channel` of a layer's content

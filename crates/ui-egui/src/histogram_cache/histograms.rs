@@ -119,7 +119,7 @@ impl Histograms {
 
     pub(crate) fn show(&mut self, session: &Session, ui: &mut egui::Ui, request: HistogramRequest) -> Option<&PanelHistogram> {
         let height = match request {
-            HistogramRequest::Levels(..) => crate::levels_editor::EDITOR_HEIGHT,
+            HistogramRequest::Levels(..) | HistogramRequest::CombinedLevels(..) => crate::levels_editor::EDITOR_HEIGHT,
             HistogramRequest::Compare(_) => crate::levels_editor::HISTOGRAM_HEIGHT,
         };
         let graph = egui::Rect::from_min_size(ui.next_widget_position(), egui::vec2(ui.available_width(), height));

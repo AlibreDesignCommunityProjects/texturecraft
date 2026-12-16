@@ -5536,6 +5536,27 @@ fn histogram_tiles(width: u32, height: u32) -> Vec<(u32, u32)> {
 
 /// Histogram (`bins` buckets over 0..1) of the values entering effect `effect`: its layer's mask below it, or (a content effect) the layer's `channel` below it where the layer has content, signed values mapped to 0..1, a color's components pooled, on their own and as luminance. Over the texels the mesh covers (in an even sample of tiles on large sets); None for an unknown effect
 pub fn effect_histogram(inp: &Inputs, effect: LayerId, channel: Channel, bins: usize) -> Option<EffectHistogram> {
+    effect_histogram_with_color_map(inp, effect, channel, bins, std::convert::identity)
+}
+
+/// Count the samples immediately before a content Levels effect's combined curve
+pub fn combined_levels_histogram(inp: &Inputs, effect: LayerId, channel: Channel, bins: usize) -> Option<EffectHistogram> {
+    let (owner, entry) = inp.project.effect(effect)?;
+    let EffectKind::Levels(levels) = &entry.kind else { return None };
+    if channel.kind() != ChannelKind::Color || !levels.remaps(channel) || !inp.project.layer(owner).ok()?.content_effects.iter().any(|e| e.id == effect) {
+        return None;
+    }
+
+    effect_histogram_with_color_map(inp, effect, channel, bins, |color| levels.apply_rgb_components(color))
+}
+
+fn effect_histogram_with_color_map(
+    inp: &Inputs,
+    effect: LayerId,
+    channel: Channel,
+    bins: usize,
+    map_color: impl Fn([f32; 3]) -> [f32; 3] + Sync,
+) -> Option<EffectHistogram> {
     let (owner, _) = inp.project.effect(effect)?;
     let bins = bins.max(1);
     let (cut, in_mask) = cut_below(inp.project, owner, effect)?;
@@ -5590,7 +5611,7 @@ pub fn effect_histogram(inp: &Inputs, effect: LayerId, channel: Channel, bins: u
                 {
                     // As levels reads them (`per_unit`); normal maps pass through levels unchanged
                     match chan_plan.kind {
-                        ChannelKind::Color => histogram.add_color(value),
+                        ChannelKind::Color => histogram.add_color(map_color(value)),
                         ChannelKind::Scalar => histogram.add_value(value[0]),
                         ChannelKind::Signed => histogram.add_value(value[0] * 0.5 + 0.5),
                         ChannelKind::NormalMap => {}
