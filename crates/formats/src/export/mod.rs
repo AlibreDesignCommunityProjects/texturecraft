@@ -1269,7 +1269,7 @@ impl<Coverage: PartialEq> Sampler<'_, Coverage> {
     fn final_normal(&self, at: At) -> Vec3 {
         let At::Texel(x, y) = at else { return Vec3::Z };
 
-        let base = if self.set.baked.contains(&BakedMap::Normal) { unpack(self.baked(BakedMap::Normal, at)) } else { Vec3::Z };
+        let base = if self.set.normal_mixing == texturecraft_core::NormalMixing::Combine && self.set.baked.contains(&BakedMap::Normal) { unpack(self.baked(BakedMap::Normal, at)) } else { Vec3::Z };
         let mut detail = if self.set.has_channel(Channel::Normal) { unpack(self.channel(Channel::Normal, at)) } else { Vec3::Z };
         if self.set.height_in_normal() && self.set.has_channel(Channel::Height) && self.set.height_strength != 0.0 {
             detail = rnm(self.height_normal(x, y), detail);

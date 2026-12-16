@@ -1539,7 +1539,9 @@ impl GpuLink {
 
             let empty = Default::default();
             let baked = session.doc.baked.get(&texture_set).unwrap_or(&empty);
-            let ao_mixing = session.doc.project.texture_sets.get(texture_set).map_or(AoMixing::Multiply, |set| set.ao_mixing);
+            let set = session.doc.project.texture_sets.get(texture_set);
+            let ao_mixing = set.map_or(AoMixing::Multiply, |set| set.ao_mixing);
+            let baked = baked.for_display(set.map(|set| set.normal_mixing).unwrap_or_default());
             let channels: Vec<Channel> = cache.composite.channels.keys().copied().collect();
             let sent = self.sent.entry(texture_set).or_default();
             let kinds: Vec<DisplayKind> =
@@ -1565,7 +1567,7 @@ impl GpuLink {
                 let bytes: Vec<_> = chunk
                     .par_iter()
                     .flat_map_iter(|&(x, y)| kinds.iter().map(move |&kind| (kind, x, y)))
-                    .map(|(kind, x, y)| (texture_set, kind, x, y, display_tile_bytes(composite, baked, ao_mixing, kind, x, y, out.tile_shift)))
+                    .map(|(kind, x, y)| (texture_set, kind, x, y, display_tile_bytes(composite, &baked, ao_mixing, kind, x, y, out.tile_shift)))
                     .collect();
                 queued += bytes.len();
                 out.tiles.extend(bytes);
@@ -3252,6 +3254,39 @@ pub(crate) mod tests {
 
         assert!(planned.is_err(), "the compositor rejects the upper Checker");
         assert!(state.underlay.is_none(), "an unrenderable suffix cannot use the underlay");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn replace_normal_updates_the_display_on_both_compositors() {
+        use texturecraft_render::readback::Readback;
+
+        let Some(mut gpu) = Headless::for_required_tests() else { return };
+        for accelerated in [false, true] {
+            let mut session = Session::new_project("normal mixing", primitives::plane(1.0, 1), "builtin:plane", None, 128).unwrap();
+            let baked = session.doc.baked.entry(0).or_default();
+            baked.resolution = 1;
+            baked.maps.insert(BakedMap::Normal, Arc::new(vec![0.8, 0.5, 0.9]));
+            let mut link = link();
+            link.gpu_composite_enabled = accelerated;
+            let mut normal_x = |session: &mut Session| {
+                let scene = link.sync(session, None, None, 0, 0.0);
+                assert_eq!(!scene.composites.is_empty(), accelerated);
+                let (_, errors, _) = scene.apply_display(&mut gpu.renderer, &gpu.device, &gpu.queue);
+                assert!(errors.is_empty(), "{errors:?}");
+                let texture = gpu.renderer.display_textures()[0][DisplayKind::Normal as usize];
+                let (w, h, bytes) = Readback::blocking_level(&gpu.device, &gpu.queue, texture, 0).unwrap();
+                let i = ((h / 2 * w + w / 2) * 8) as usize;
+                u16::from_le_bytes([bytes[i], bytes[i + 1]])
+            };
+            let combined = normal_x(&mut session);
+            assert!(combined > 0x3800, "tilted bake with GPU compositing {accelerated}");
+            execute(&mut session, "textureSet.settings", &json!({"normalMixing":"replace"})).unwrap();
+            assert!(normal_x(&mut session) < 0x1400, "flat normal with GPU compositing {accelerated}");
+            assert!(session.baked(0).unwrap().maps.contains_key(&BakedMap::Normal));
+            execute(&mut session, "edit.undo", &json!({})).unwrap();
+            assert_eq!(normal_x(&mut session), combined);
+        }
     }
 
     #[cfg(not(target_arch = "wasm32"))]

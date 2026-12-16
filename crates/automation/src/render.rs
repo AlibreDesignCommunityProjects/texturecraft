@@ -136,7 +136,9 @@ impl Gpu {
             let empty = Default::default();
             let baked = session.doc.baked.get(&set_index).unwrap_or(&empty);
             let composite = &cache.composite;
-            let ao_mixing = session.doc.project.texture_sets.get(set_index).map_or(AoMixing::Multiply, |set| set.ao_mixing);
+            let set = session.doc.project.texture_sets.get(set_index);
+            let ao_mixing = set.map_or(AoMixing::Multiply, |set| set.ao_mixing);
+            let baked = baked.for_display(set.map(|set| set.normal_mixing).unwrap_or_default());
 
             // Limit live converted pixels while retaining parallel conversion within each batch
             const UPLOAD_TILES_PER_BATCH: usize = 64;
@@ -144,7 +146,7 @@ impl Gpu {
                 let bytes: Vec<_> = batch
                     .par_iter()
                     .flat_map_iter(|&(tile_x, tile_y)| DisplayKind::ALL.into_iter().map(move |kind| (kind, tile_x, tile_y)))
-                    .map(|(kind, tile_x, tile_y)| (kind, tile_x, tile_y, tile_bytes(composite, baked, ao_mixing, kind, tile_x, tile_y)))
+                    .map(|(kind, tile_x, tile_y)| (kind, tile_x, tile_y, tile_bytes(composite, &baked, ao_mixing, kind, tile_x, tile_y)))
                     .collect();
                 for (kind, tile_x, tile_y, pixels) in bytes {
                     headless.renderer.upload_tile(&headless.device, &headless.queue, set_index, kind, tile_x, tile_y, &pixels);
@@ -363,13 +365,11 @@ fn trace_inputs(session: &mut Session, background: [[f32; 3]; 2], cpu_shading: b
         .texture_sets
         .iter()
         .zip(&session.caches)
-        .map(|(texture_set, cache)| TraceSet {
-            material: texture_set.material,
-            composite: if needs_pixels { cache.composite.clone() } else { Composite::with_size(&[], cache.size.0, cache.size.1) },
-            height_strength: texture_set.atlas_height_strength(),
-            height_y_factor: texture_set.atlas_height_y_factor(),
-            height_in_normal: texture_set.height_in_normal(),
-            height_to_normal: texture_set.height_to_normal,
+        .enumerate()
+        .map(|(ts, (texture_set, cache))| {
+            let composite = if needs_pixels { cache.composite.clone() } else { Composite::with_size(&[], cache.size.0, cache.size.1) };
+            let baked = if cpu_shading { session.baked(ts) } else { None };
+            TraceSet::from_set(texture_set, composite, baked)
         })
         .collect();
     let display = &session.doc.project.display;
@@ -739,6 +739,36 @@ mod tests {
 
         assert!(session.caches[0].dirty.is_empty());
         assert!(!scene.sets[0].composite.channels.is_empty());
+    }
+
+    #[test]
+    fn replace_normal_keeps_the_bake_out_of_both_tracers() {
+        let mesh = texturecraft_engine::geom::primitives::sphere(1.0, 32, 16);
+        let mut session = Session::new_project("Normal", mesh, "builtin:sphere", None, 128).unwrap();
+        let baked = session.doc.baked.entry(0).or_default();
+        baked.resolution = 1;
+        baked.maps.insert(texturecraft_engine::core::BakedMap::Normal, Arc::new(vec![0.9, 0.5, 0.8]));
+        let _turn = TestGpuTurn::take();
+        let Ok(mut gpu) = Gpu::new() else {
+            eprintln!("skipping: no GPU adapter");
+            return;
+        };
+        let settings = TraceSettings { bounces: 2 };
+        let cam = session.camera;
+        let mut render = |s: &mut Session| {
+            let background = texturecraft_render::DEFAULT_BACKGROUND;
+            let (_, _, cpu) = path_trace(s, [32, 24], cam, 32, &settings, background).unwrap();
+            let (_, _, device) = gpu.path_trace(s, [32, 24], cam, 32, &settings, background).unwrap();
+            [cpu, device]
+        };
+        let combined = render(&mut session);
+        execute(&mut session, "textureSet.settings", &json!({"normalMixing":"replace"})).unwrap();
+        let replaced = render(&mut session);
+        for (first, second) in combined.iter().zip(&replaced) {
+            assert!(first.iter().zip(second).filter(|(a, b)| a.abs_diff(**b) > 10).count() > 32);
+        }
+        execute(&mut session, "edit.undo", &json!({})).unwrap();
+        assert_eq!(render(&mut session), combined);
     }
 
     #[test]
