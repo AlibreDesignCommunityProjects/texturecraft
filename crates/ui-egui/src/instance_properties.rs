@@ -71,6 +71,7 @@ fn link_button(ui: &mut Ui, label: &str, current: bool) -> bool {
 
 fn go_to(app: &mut TextureCraftApp, id: LayerId) {
     if app.run("layer.select", json!({"layer": id.0, "target": "content"})).is_some() {
+        app.session.open_folders_holding(id);
         app.layer_panel.reveal = Some(id);
         app.ui.dock.focus(crate::docking::Panel::Layers);
     }

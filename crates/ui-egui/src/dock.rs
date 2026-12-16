@@ -301,9 +301,10 @@ const DROP_STROKE: f32 = 2.0;
 const THUMB_CHECKER_CELLS: usize = 4;
 
 /// Keep both thumbnail targets inside the row before spending space on indentation
-fn layer_thumbnail_layout(width: f32, depth: usize, folder: bool, preferred_size: f32) -> (f32, f32) {
+fn layer_thumbnail_layout(width: f32, depth: usize, folder: bool, preferred_size: f32, linked: bool) -> (f32, f32) {
     let controls = ROW_LEFT_PADDING + LAYER_EYE_COLUMN_WIDTH + if folder { FOLDER_CARET_SIZE } else { 0.0 };
-    let thumbnail_space = (width - controls - THUMBNAIL_SPACING - ROW_CONTROL_GAP).max(0.0);
+    let link_space = if linked { THUMBNAIL_GAP + MIN_NAME_WIDTH } else { 0.0 };
+    let thumbnail_space = (width - controls - THUMBNAIL_SPACING - ROW_CONTROL_GAP - link_space).max(0.0);
     let size = preferred_size.min(thumbnail_space * 0.5);
     let indent = (depth as f32 * INDENT).min((thumbnail_space - size * 2.0).max(0.0));
     (indent, size)
@@ -434,7 +435,8 @@ fn layer_row(app: &mut TextureCraftApp, ui: &mut Ui, layer: &Layer, depth: usize
     };
     painter.rect_filled(rect, 0.0, background);
     let solo = app.session.solo.filter(|solo| solo.layer == layer.id);
-    let (indent, thumbnail_size) = layer_thumbnail_layout(rect.width(), depth, layer.is_group(), preferred_size);
+    let (indent, thumbnail_size) =
+        layer_thumbnail_layout(rect.width(), depth, layer.is_group(), preferred_size, has_instances || layer.instance_source().is_some());
 
     // Folder contents hang off lines down the left without crossing compact row controls
     let line = Stroke::new(FOLDER_LINE_WIDTH, tokens.button_border.gamma_multiply(FOLDER_LINE_FADE));
@@ -1742,7 +1744,8 @@ pub(crate) fn properties(app: &mut TextureCraftApp, ui: &mut Ui) {
         let area = egui::ScrollArea::vertical().id_salt("props").auto_shrink([false, false]);
         let mut area = app.properties_scroll.prepare(area, ui.scope_id(), selection);
         if let Some((project, layer)) = app.layer_panel.reveal_links.take()
-            && project == app.session.project_id && app.session.selected_layer() == Some(layer)
+            && project == app.session.project_id
+            && app.session.selected_layer() == Some(layer)
         {
             area = area.vertical_scroll_offset(0.0);
         }
@@ -2774,12 +2777,27 @@ mod layer_layout_tests {
     use super::*;
 
     #[test]
+    fn linked_layers_reserve_space_for_the_link_in_narrow_nested_rows() {
+        for width in [120.0, 180.0, 260.0] {
+            for depth in [0, 2, 12] {
+                for folder in [false, true] {
+                    let row = Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 48.0));
+                    let (indent, size) = layer_thumbnail_layout(width, depth, folder, 36.0, true);
+                    let left = ROW_LEFT_PADDING + indent + LAYER_EYE_COLUMN_WIDTH + if folder { FOLDER_CARET_SIZE } else { 0.0 };
+                    let (name, _) = layer_name_layout(row, left + size * 2.0 + THUMBNAIL_SPACING + THUMBNAIL_GAP);
+                    assert!(name.width() >= MIN_NAME_WIDTH, "link lost at width={width}, depth={depth}, folder={folder}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn narrow_nested_rows_keep_thumbnail_and_secondary_controls_separate() {
         for width in [120.0, 180.0, 260.0, 400.0] {
             for depth in 0..=12 {
                 for folder in [false, true] {
                     let row = Rect::from_min_size(pos2(100.0, 20.0), vec2(width, 48.0));
-                    let (indent, size) = layer_thumbnail_layout(width, depth, folder, 36.0);
+                    let (indent, size) = layer_thumbnail_layout(width, depth, folder, 36.0, false);
                     let content_left = row.left() + 7.0 + indent + 20.0 + if folder { 14.0 } else { 0.0 };
                     let content = Rect::from_min_size(pos2(content_left, row.top() + 6.0), vec2(size, size));
                     let mask = content.translate(vec2(size + 4.0, 0.0));
@@ -2823,7 +2841,7 @@ mod layer_layout_tests {
     #[test]
     fn ordinary_rows_keep_preferred_sizes_and_secondary_controls() {
         let row = Rect::from_min_size(pos2(0.0, 0.0), vec2(300.0, 48.0));
-        let (indent, size) = layer_thumbnail_layout(row.width(), 2, false, 36.0);
+        let (indent, size) = layer_thumbnail_layout(row.width(), 2, false, 36.0, false);
         let (_, show_blend) = layer_name_layout(row, 7.0 + indent + 20.0 + size * 2.0 + 4.0 + 8.0);
 
         assert_eq!(indent, 28.0);

@@ -95,6 +95,30 @@ fn linked_layers_row_buttons_reopen_properties_for_the_clicked_layer() {
 }
 
 #[test]
+fn linked_layers_reveal_a_target_inside_closed_folders() {
+    let (mut h, instance, source) = instance_harness(false);
+    let s = &mut h.state_mut().session;
+    execute(s, "layer.rename", &json!({"layer": instance.0, "name": "Nested trim"})).unwrap();
+    let mut child = instance;
+    for _ in 0..2 {
+        let folder = execute(s, "layer.group", &json!({"layer": child.0})).unwrap();
+        child = LayerId(folder["layer"].as_u64().unwrap());
+        let LayerKind::Group { collapsed, .. } = &mut s.doc.project.layer_mut(child).unwrap().kind else { unreachable!() };
+        *collapsed = true;
+    }
+    execute(s, "layer.select", &json!({"layer": source.0})).unwrap();
+    let history = s.history_labels();
+    h.run_steps(SETTLE_FRAMES);
+    assert!(h.query_by_role_and_label(Role::ListItem, "Nested trim").is_none());
+    let label = format!("1. Nested trim ({})", set_name(&h, instance));
+    h.get_by_role_and_label(Role::Button, &label).click();
+    h.run_steps(SETTLE_FRAMES);
+    assert_eq!(h.state().session.selected_layer(), Some(instance));
+    h.get_by_role_and_label(Role::ListItem, "Nested trim");
+    assert_eq!(h.state().session.history_labels(), history);
+}
+
+#[test]
 fn the_source_card_names_the_source_and_its_texture_set_and_a_click_selects_it() {
     let (mut harness, instance, source) = instance_harness(false);
     assert_eq!(harness.state().session.selected_layer(), Some(instance));
