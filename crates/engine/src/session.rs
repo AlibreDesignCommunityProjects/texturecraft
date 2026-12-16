@@ -878,6 +878,41 @@ impl Session {
         (*self.source).clone()
     }
 
+    /// Full-size tile positions and packed texture coordinates for the 2D view. Uniform
+    /// sets can draw directly from the 3D mesh, without an extra buffer.
+    pub fn uv_view_vertices(&self) -> Option<Vec<[f32; 4]>> {
+        let sets = &self.doc.project.texture_sets;
+        if !sets.iter().any(|set| !set.tile_resolutions.is_empty()) {
+            return None;
+        }
+
+        let mut vertices: Vec<_> = (0..self.mesh.positions.len()).map(|i| {
+            let uv = self.mesh.uvs.get(i).copied().unwrap_or_default();
+            [uv.x, uv.y, uv.x, uv.y]
+        }).collect();
+        let mut done = BTreeSet::new();
+        for set in sets {
+            let Some(grid) = set.tile_grid() else { continue };
+            if !done.insert(set.material) || set.tile_resolutions.is_empty() {
+                continue;
+            }
+
+            // Packing may duplicate vertices shared by materials, but keeps triangle order.
+            for t in self.mesh.triangles_of(set.material) {
+                let (Some(packed), Some(original)) = (self.mesh.tri(t), self.source.tri(t)) else { continue };
+                for (i, j) in packed.into_iter().zip(original) {
+                    if let (Some(vertex), Some(uv)) = (vertices.get_mut(i), self.source.uvs.get(j)) {
+                        let [x, y] = grid.to_atlas(uv.to_array());
+                        vertex[0] = x;
+                        vertex[1] = y;
+                    }
+                }
+            }
+        }
+
+        Some(vertices)
+    }
+
     pub fn project(&self) -> &Project {
         &self.doc.project
     }

@@ -123,7 +123,7 @@ mod tests {
         let mirror = UvMirror::new(&symmetry, Vec3::ZERO, &mesh, &bvh, &gbuf, 0).unwrap();
 
         // The dab at world (0.5, 0) points 30 degrees up from +X
-        let stamp = UvStamp { center: Vec2::new(0.75, 0.5), radius: 0.05, angle: 30.0, flow: 1.0, hardness: 1.0, seed: 0, source: None };
+        let stamp = UvStamp { clip: None, center: Vec2::new(0.75, 0.5), radius: 0.05, angle: 30.0, flow: 1.0, hardness: 1.0, seed: 0, source: None };
         let mut copies = Vec::new();
         mirror.add_copies(&stamp, &mut copies);
 

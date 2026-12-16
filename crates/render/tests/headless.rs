@@ -95,6 +95,33 @@ fn render(h: &mut Headless, frame: &Frame, name: &str) -> Img {
 }
 
 #[test]
+fn mixed_tile_sizes_keep_the_uv_surface_and_wire_at_the_same_position() {
+    let Some((mut h, mut frame)) = setup() else { return };
+    frame.kind = ViewKind::Uv { ts: 0, zoom: 1.0, pan: [0.0; 2], rotation: 0.0 };
+    frame.shade.wireframe = true;
+    let mut baseline = None;
+    for (id, scales) in [(2, [1.0, 1.0]), (3, [0.5, 1.0]), (4, [1.0, 0.5])] {
+        let mut mesh = primitives::udim_plane();
+        mesh.map_material_uvs_with(0, |center, mut uv| {
+            let tile = usize::from(center.x >= 1.0);
+            uv.x = (tile as f32 + (uv.x - tile as f32) * scales[tile]) * 0.5;
+            uv.y *= scales[tile];
+            uv
+        });
+        let vertices: Vec<_> = primitives::udim_plane().uvs.iter().zip(&mesh.uvs).map(|(uv, p)| [uv.x * 0.5, uv.y, p.x, p.y]).collect();
+        h.renderer.set_mesh_with_uv_view(&h.device, &h.queue, &mesh, id, (id != 2).then_some(vertices.as_slice()));
+        h.renderer.set_texture_sets(&h.device, &h.queue, &[((512, 256), 0)], 1);
+        let image = render(&mut h, &frame, "mixed_tiles");
+        if let Some(expected) = &baseline {
+            assert_same(expected, &image, "the wire and surface fill both squares");
+        } else {
+            assert_ne!(image.px, render(&mut h, &shaded(&frame, |s| s.wireframe = false), "mixed_tiles_flat").px);
+            baseline = Some(image);
+        }
+    }
+}
+
+#[test]
 fn a_resized_view_survives_a_discarded_presentation_frame() {
     let Some((mut h, mut frame)) = setup() else { return };
     frame.kind = ViewKind::Uv { ts: 0, zoom: 1.0, pan: [0.0; 2], rotation: 0.0 };

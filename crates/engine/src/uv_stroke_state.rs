@@ -55,7 +55,7 @@ impl UvStrokeState {
             while distance <= length && batch.len() < UV_STAMP_BATCH {
                 let center = start + segment * (distance / length.max(f32::MIN_POSITIVE));
                 let seed = self.stamps.wrapping_add((stamped + batch.len()) as u32);
-                batch.push(UvStamp { center, radius, angle, flow: settings.flow, hardness: settings.hardness, seed, source: None });
+                batch.push(UvStamp { clip: None, center, radius, angle, flow: settings.flow, hardness: settings.hardness, seed, source: None });
 
                 // Far from the origin a step no longer moves the distance, so the end is never reached
                 stalled = distance + step <= distance;
@@ -75,6 +75,52 @@ impl UvStrokeState {
 
         Ok(())
     }
+}
+
+/// Interpolate in the full 2D grid, then rasterize the part of each dab inside each
+/// touched tile at that tile's resolution. Limit the expanded batches even for large brushes.
+pub(crate) fn paint_tiles<E>(
+    layout: &texturecraft_core::BlockScales,
+    stamps: &[UvStamp],
+    mut paint: impl FnMut(&[UvStamp]) -> Result<(), E>,
+) -> Result<(), E> {
+    let (block, cols, scales) = layout.layout();
+    if scales.is_empty() {
+        return paint(stamps);
+    }
+
+    let rows = scales.len() as u32 / cols;
+    let grid = Vec2::new(cols as f32, rows as f32);
+    let mut batch = Vec::new();
+    for stamp in stamps {
+        let center = stamp.center * grid;
+        let reach = stamp.radius * grid.x * texturecraft_paint::Stamp::PLANAR_RADIUS_SCALE;
+        let first = (center - reach).floor().as_uvec2();
+        let last = (center + reach).floor().as_uvec2();
+        for row in first.y..=last.y.min(rows - 1) {
+            for col in first.x..=last.x.min(cols - 1) {
+                let origin = Vec2::new(col as f32, row as f32);
+                let scale = scales[(row * cols + col) as usize];
+                let side = (block as f32 * scale).round() as u32;
+                let (x, y) = (col * block, row * block);
+                batch.push(UvStamp {
+                    center: (origin + (center - origin) * scale) / grid,
+                    radius: stamp.radius * scale,
+                    clip: Some([x, y, x + side, y + side]),
+                    ..*stamp
+                });
+                if batch.len() == UV_STAMP_BATCH {
+                    paint(&batch)?;
+                    batch.clear();
+                }
+            }
+        }
+    }
+
+    if !batch.is_empty() {
+        paint(&batch)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -1326,9 +1326,21 @@ impl Session {
             return Err(EngineError::Other("a filled path needs at least three points".into()));
         }
 
-        let curve = spline_with_corners(&points, &corners, closed, if uv { STEP_UV } else { STEP_PX });
+        // Fit the curve through the displayed handles, including across tile boundaries.
+        let mut points = points;
+        let layout = self.doc.project.texture_sets.get(self.ts()).filter(|_| uv).map(|set| set.block_scales()).unwrap_or_default();
+        for p in &mut points {
+            *p = Vec2::from_array(layout.view_uv(p.to_array(), p.to_array()));
+        }
+        let mut curve = spline_with_corners(&points, &corners, closed, if uv { STEP_UV } else { STEP_PX });
+        if fill {
+            return Ok(json!({ "filledTiles": self.lasso_fill(curve, uv, viewport)? }));
+        }
 
-        if fill { Ok(json!({ "filledTiles": self.lasso_fill(curve, uv, viewport)? })) } else { Ok(json!({ "tiles": self.stroke_uv_points(&curve)? })) }
+        for p in &mut curve {
+            *p = Vec2::from_array(layout.atlas_uv(p.to_array()));
+        }
+        Ok(json!({ "tiles": self.stroke_uv_points(&curve)? }))
     }
 
     /// Fill the inside of `polygon` (viewport pixels over the visible surface, or texture coordinates); returns the touched tiles
@@ -1338,9 +1350,13 @@ impl Session {
         let width = uv_buffer.width.max(1);
 
         if uv {
-            let lasso = Lasso::new(polygon.iter().map(|point| *point * Vec2::new(width as f32, uv_buffer.height as f32)).collect());
+            let size = Vec2::new(width as f32, uv_buffer.height as f32);
+            let layout = &self.caches[texture_set].composite.block_scales;
+            let lasso = Lasso::new(polygon.iter().map(|point| *point * size).collect());
             fill_coverage(&mut canvas, &uv_buffer, |texel, _| {
-                lasso.coverage(Vec2::new((texel as u32 % width) as f32 + 0.5, (texel as u32 / width) as f32 + 0.5))
+                let center = Vec2::new((texel as u32 % width) as f32 + 0.5, (texel as u32 / width) as f32 + 0.5);
+                let uv = (center / size).to_array();
+                lasso.coverage(Vec2::from_array(layout.view_uv(uv, uv)) * size)
             });
         } else {
             let lasso = Lasso::new(polygon);

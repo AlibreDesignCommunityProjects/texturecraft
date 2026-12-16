@@ -297,6 +297,56 @@ mod tests {
         s
     }
 
+    #[test]
+    fn mixed_tile_strokes_follow_the_pointer_and_keep_the_same_width_across_the_seam() {
+        use texturecraft_geom::glam::Vec2;
+
+        for right in [128u32, 512] {
+            let mut s = udim_session();
+            execute(&mut s, "textureSet.tile.resolution", &json!({"tile": 1002, "resolution": right})).unwrap();
+            s.update();
+            let block = 256.max(right);
+            let size = Vec2::new((2 * block) as f32, block as f32);
+            let left_center = Vec2::splat(128.0) / size;
+            let right_center = Vec2::new((block + right / 2) as f32, (right / 2) as f32) / size;
+            s.tool.brush.size = 0.025;
+            s.tool.brush.hardness = 1.0;
+            s.stroke_uv_points(&[left_center, right_center]).unwrap();
+            let id = s.doc.project.texture_sets[0].stack[0];
+            let img = s.doc.pixels.layer(id, Channel::BaseColor).unwrap();
+            for (origin, side, from, to) in [(0, 256, 128, 256), (block, right, 0, right / 2)] {
+                for x in from..to {
+                    let alpha = |y| img.get(origin + x, y)[3];
+                    assert!(alpha(side / 2) > 0, "gap at {origin}+{x} with right tile {right}");
+                    assert!(alpha(side / 2 + side / 16) > 0, "too thin at {origin}+{x} with right tile {right}");
+                    assert_eq!(alpha(side / 2 + side / 8), 0, "too wide at {origin}+{x} with right tile {right}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mixed_tile_vertices_and_picks_agree_on_full_squares() {
+        for right in [128u32, 512] {
+            let mut s = udim_session();
+            assert!(s.uv_view_vertices().is_none());
+            let original = s.mesh.uvs.clone();
+            execute(&mut s, "textureSet.tile.resolution", &json!({"tile": 1002, "resolution": right})).unwrap();
+            let vertices = s.uv_view_vertices().unwrap();
+            assert_eq!(vertices.len(), original.len());
+            for ((vertex, expected), packed) in vertices.iter().zip(original).zip(&s.mesh.uvs) {
+                assert_eq!(*vertex, [expected.x, expected.y, packed.x, packed.y]);
+            }
+
+            let layout = s.doc.project.texture_sets[0].block_scales();
+            for view in [[0.375, 0.75], [0.875, 0.75]] {
+                let packed = layout.atlas_uv(view);
+                assert_eq!(layout.view_uv(packed, packed), view);
+                assert!(vertices.contains(&[view[0], view[1], packed[0], packed[1]]));
+            }
+        }
+    }
+
     /// Paint a constant value over every covered texel of layer `id` (base color).
     fn paint_all(s: &mut Session, value: u16) {
         let id = s.doc.project.texture_sets[0].stack[0];

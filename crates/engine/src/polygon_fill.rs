@@ -70,7 +70,9 @@ impl Session {
 
     /// Show the fill of a box being dragged between texture coordinates `corner` and `opposite` (the 2D view)
     pub fn drag_polygon_fill_box_uv(&mut self, corner: Vec2, opposite: Vec2) -> Result<usize> {
-        self.drag_polygon_fill(corner, opposite, None)
+        let layout = self.doc.project.texture_sets.get(self.ts()).map(|set| set.block_scales()).unwrap_or_default();
+        let to_view = |point: Vec2| Vec2::from_array(layout.view_uv(point.to_array(), point.to_array()));
+        self.drag_polygon_fill(to_view(corner), to_view(opposite), None)
     }
 
     /// Finish the dragged box: what it filled becomes one undo step. Returns the filled triangle count
@@ -159,7 +161,13 @@ impl Session {
 
     /// Each vertex where a box sees it (viewport pixels for a 3D view of size `viewport`, else texture coordinates) and, for visible polygons only in 3D, what the camera sees
     fn box_space(&self, viewport: Option<Vec2>) -> Result<(Vec<Option<Vec2>>, Option<EyeDepth>)> {
-        let Some(size) = viewport else { return Ok((self.mesh.uvs.iter().copied().map(Some).collect(), None)) };
+        let Some(size) = viewport else {
+            let points = match self.uv_view_vertices() {
+                Some(vertices) => vertices.into_iter().map(|[x, y, ..]| Some(Vec2::new(x, y))).collect(),
+                None => self.mesh.uvs.iter().copied().map(Some).collect(),
+            };
+            return Ok((points, None));
+        };
 
         let view_proj = self.camera.view_proj(size.x / size.y);
         let points = self.mesh.positions.iter().map(|position| screen_point(view_proj, *position, size)).collect();

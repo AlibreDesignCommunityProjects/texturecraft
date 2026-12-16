@@ -8,6 +8,32 @@ pub struct BlockScales {
 }
 
 impl BlockScales {
+    /// Map a point in the full 2D tile grid to its packed texture location. Allow drags outside the view.
+    pub fn atlas_uv(&self, uv: [f32; 2]) -> [f32; 2] {
+        self.map_point(uv, uv, false)
+    }
+
+    /// Expand a packed point into the 2D grid. Use the triangle center as the reference for vertices
+    /// on tile boundaries, or the point itself for a brush or handle.
+    pub fn view_uv(&self, uv: [f32; 2], reference: [f32; 2]) -> [f32; 2] {
+        self.map_point(uv, reference, true)
+    }
+
+    fn map_point(&self, uv: [f32; 2], reference: [f32; 2], expand: bool) -> [f32; 2] {
+        if self.scales.is_empty() {
+            return uv;
+        }
+
+        let cols = self.cols as usize;
+        let rows = self.scales.len() / cols;
+        let x = ((reference[0] * cols as f32) as usize).min(cols - 1);
+        let y = ((reference[1] * rows as f32) as usize).min(rows - 1);
+        let scale = self.scales[y * cols + x];
+        let origin = [x as f32 / cols as f32, y as f32 / rows as f32];
+        let factor = if expand { scale.recip() } else { scale };
+        std::array::from_fn(|i| origin[i] + (uv[i] - origin[i]) * factor)
+    }
+
     /// Preserve the UV layout when the working atlas is sampled at a lower resolution.
     pub fn at_reduced_resolution(mut self, divisor: u32) -> Self {
         self.block = (self.block / divisor.max(1)).max(1);

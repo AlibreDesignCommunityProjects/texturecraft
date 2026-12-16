@@ -85,7 +85,7 @@ impl Gpu {
         let headless = &mut self.h;
         let mut reupload = false;
         if self.mesh_id != session.mesh_id {
-            headless.renderer.set_mesh(&headless.device, &headless.queue, &session.mesh, session.mesh_id);
+            headless.renderer.set_mesh_with_uv_view(&headless.device, &headless.queue, &session.mesh, session.mesh_id, session.uv_view_vertices().as_deref());
             self.mesh_id = session.mesh_id;
             self.sets.clear();
             reupload = true;

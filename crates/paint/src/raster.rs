@@ -1675,6 +1675,8 @@ mod tests {
 /// A dab in texture space (2D view painting): center and radius in UV units.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct UvStamp {
+    /// Half-open atlas bounds of the tile this part of a dab belongs to.
+    pub clip: Option<[u32; 4]>,
     pub center: texturecraft_geom::glam::Vec2,
     pub radius: f32,
     pub angle: f32,
@@ -1696,10 +1698,11 @@ pub fn rasterize_uv(canvas: &mut StrokeCanvas, gbuf: &UvGBuffer, shape: Shape, s
         }
 
         let (cx, cy, r) = (s.center.x * w as f32, s.center.y * h as f32, s.radius * w as f32);
-        let x0 = (cx - r * Stamp::PLANAR_RADIUS_SCALE).floor().max(0.0) as u32;
-        let x1 = ((cx + r * Stamp::PLANAR_RADIUS_SCALE).ceil().max(0.0) as u32).min(w);
-        let y0 = (cy - r * Stamp::PLANAR_RADIUS_SCALE).floor().max(0.0) as u32;
-        let y1 = ((cy + r * Stamp::PLANAR_RADIUS_SCALE).ceil().max(0.0) as u32).min(h);
+        let [left, top, right, bottom] = s.clip.unwrap_or([0, 0, w, h]);
+        let x0 = ((cx - r * Stamp::PLANAR_RADIUS_SCALE).floor() as u32).max(left);
+        let x1 = ((cx + r * Stamp::PLANAR_RADIUS_SCALE).ceil() as u32).min(w).min(right);
+        let y0 = ((cy - r * Stamp::PLANAR_RADIUS_SCALE).floor() as u32).max(top);
+        let y1 = ((cy + r * Stamp::PLANAR_RADIUS_SCALE).ceil() as u32).min(h).min(bottom);
         let (sn, cs) = s.angle.to_radians().sin_cos();
         let shape = shape.at_radius(r);
         for y in y0..y1 {

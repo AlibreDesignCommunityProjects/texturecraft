@@ -2413,10 +2413,8 @@ fn framed_tile_view(set: &texturecraft_engine::core::TextureSet, size: egui::Vec
     let tile = if set.uv_tiles.contains(&1001) { 1001 } else { set.uv_tiles.iter().copied().min().unwrap_or(1001) };
     let Some((block_x, block_y)) = grid.block(tile) else { return (1.0, [0.0, 0.0]) };
 
-    // The tile's square inside its atlas block, and the zoom that lets it fill what the whole atlas fills at zoom 1
-    let tile_scale = set.tile_scale(tile);
-    let zoom = (grid.cols.max(grid.rows) as f32 / tile_scale).clamp(UV_VIEW_MIN_ZOOM, UV_VIEW_MAX_ZOOM);
-    let center = ((block_x as f32 + tile_scale * 0.5) / grid.cols as f32, (block_y as f32 + tile_scale * 0.5) / grid.rows as f32);
+    let zoom = (grid.cols.max(grid.rows) as f32).clamp(UV_VIEW_MIN_ZOOM, UV_VIEW_MAX_ZOOM);
+    let center = ((block_x as f32 + 0.5) / grid.cols as f32, (block_y as f32 + 0.5) / grid.rows as f32);
     let [scale_x, scale_y] = texturecraft_render::uv_view_scale(size.x / size.y.max(1.0), zoom, set.size());
     (zoom, [-(center.0 * 2.0 - 1.0) * scale_x, -(1.0 - center.1 * 2.0) * scale_y])
 }
@@ -2510,7 +2508,8 @@ fn view_2d(app: &mut TextureCraftApp, ui: &mut Ui, rect: Rect, sync: &mut Pendin
     let set = app.session.doc.project.texture_sets.get(texture_set_index);
     let [scale_x, scale_y] = texturecraft_render::uv_view_scale(size.x / size.y.max(1.0), app.ui.uv_zoom, set.map_or((1, 1), |texture_set| texture_set.size()));
     let view_map = crate::uv_view_map::UvViewMap { rect, scale: [scale_x, scale_y], pan: app.ui.uv_pan, rotation: app.ui.uv_rotation };
-    let to_uv = |pointer: egui::Pos2| view_map.to_uv(pointer);
+    let layout = set.map(|set| set.block_scales()).unwrap_or_default();
+    let to_uv = |pointer: egui::Pos2| Vec2::from_array(layout.atlas_uv(view_map.to_uv(pointer).to_array()));
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(pointer) = response.hover_pos() {
         let uv = to_uv(pointer);
@@ -2518,7 +2517,10 @@ fn view_2d(app: &mut TextureCraftApp, ui: &mut Ui, rect: Rect, sync: &mut Pendin
             sync.hover_uv = Some(uv);
         }
     }
-    let to_screen = |u: f32, v: f32| view_map.to_screen(u, v);
+    let to_screen = |u: f32, v: f32| {
+        let [x, y] = layout.view_uv([u, v], [u, v]);
+        view_map.to_screen(x, y)
+    };
     let show = |_: &TextureCraftApp, point: Vec3| Some(to_screen(point.x, point.y));
     let path_tool = app.session.tool.tool == Tool::Path;
 
@@ -2619,17 +2621,15 @@ fn view_2d(app: &mut TextureCraftApp, ui: &mut Ui, rect: Rect, sync: &mut Pendin
     let outline = |corners: [Pos2; 4]| {
         painter.add(egui::Shape::closed_line(corners.to_vec(), Stroke::new(UV_TILE_OUTLINE_WIDTH, Color32::from_white_alpha(UV_TILE_OUTLINE_ALPHA))));
     };
-    let quad = |u0: f32, v0: f32, u1: f32, v1: f32| [to_screen(u0, v0), to_screen(u1, v0), to_screen(u1, v1), to_screen(u0, v1)];
+    let quad = |u0: f32, v0: f32, u1: f32, v1: f32| [view_map.to_screen(u0, v0), view_map.to_screen(u1, v0), view_map.to_screen(u1, v1), view_map.to_screen(u0, v1)];
     let tile_grid = set.and_then(|texture_set| Some((texture_set, texture_set.tile_grid()?)));
     match tile_grid {
         Some((texture_set, grid)) => {
             // Show UV axes and tile numbers across the view and outline tiles painted by the set
             crate::uv_tile_grid::draw(&painter, view_map, texture_set, grid, app.ui.uv_tile_info, tokens.viewport_text);
-            for (udim, (block_x, block_y)) in texture_set.uv_tiles.iter().filter_map(|udim| Some((*udim, grid.block(*udim)?))) {
-                // A tile smaller than its block fills the block's top-left corner
+            for (block_x, block_y) in texture_set.uv_tiles.iter().filter_map(|udim| grid.block(*udim)) {
                 let (u0, v0) = (block_x as f32 / grid.cols as f32, block_y as f32 / grid.rows as f32);
-                let tile_scale = texture_set.tile_scale(udim);
-                outline(quad(u0, v0, u0 + tile_scale / grid.cols as f32, v0 + tile_scale / grid.rows as f32));
+                outline(quad(u0, v0, u0 + 1.0 / grid.cols as f32, v0 + 1.0 / grid.rows as f32));
             }
         }
         None => {
@@ -2663,7 +2663,7 @@ fn view_2d(app: &mut TextureCraftApp, ui: &mut Ui, rect: Rect, sync: &mut Pendin
     if app.ui.mode == crate::state::Mode::Baking {
         bake_paint_overlay(app, ui, &painter, &to_screen);
         if bake_paint_on && let Some(hover) = response.hover_pos() {
-            let radius = (to_screen(app.ui.bake_paint_brush.radius, 0.0) - to_screen(0.0, 0.0)).length().max(BAKE_PAINT_CURSOR_MIN_RADIUS);
+            let radius = (view_map.to_screen(app.ui.bake_paint_brush.radius, 0.0) - view_map.to_screen(0.0, 0.0)).length().max(BAKE_PAINT_CURSOR_MIN_RADIUS);
             painter.circle_stroke(hover, radius, Stroke::new(BAKE_PAINT_CURSOR_STROKE, Color32::from_white_alpha(BAKE_PAINT_CURSOR_ALPHA)));
         }
     }
@@ -2688,7 +2688,7 @@ fn view_2d(app: &mut TextureCraftApp, ui: &mut Ui, rect: Rect, sync: &mut Pendin
     {
         // Match the pressure-scaled radius used by continue_stroke_uv
         let radius_points =
-            (to_screen(app.session.tool.brush.uv_stamp_radius(pen_pressure(ui)), 0.0) - to_screen(0.0, 0.0)).length().max(BRUSH_CURSOR_MIN_RADIUS_POINTS);
+            (view_map.to_screen(app.session.tool.brush.uv_stamp_radius(pen_pressure(ui)), 0.0) - view_map.to_screen(0.0, 0.0)).length().max(BRUSH_CURSOR_MIN_RADIUS_POINTS);
         if pointer_in_view {
             ui.ctx().set_cursor_icon(egui::CursorIcon::None);
         }
@@ -3000,6 +3000,9 @@ mod tests {
         set.uv_tiles = vec![1001, 1002, 1011];
         let size = egui::vec2(800.0, 600.0);
         let (zoom, pan) = framed_tile_view(&set, size);
+
+        set.tile_resolutions.insert(1002, 256);
+        assert_eq!(framed_tile_view(&set, size), (zoom, pan));
 
         // Tile 1001 is the lower-left block of a 2 x 2 atlas
         assert!((zoom - 2.0).abs() < 1e-4, "{zoom}");

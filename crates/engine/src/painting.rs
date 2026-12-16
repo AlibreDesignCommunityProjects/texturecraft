@@ -668,32 +668,40 @@ impl Session {
         let mirror = (self.tool.tool != Tool::Clone)
             .then(|| UvMirror::new(&settings.symmetry, active.stroke.center(), &self.mesh, &self.bvh, &cache.gbuf, material))
             .flatten();
-        let _ = progress.sample(settings, uv, pressure, |batch| {
+        let layout = &cache.composite.block_scales;
+        let to_view = |point: Vec2| Vec2::from_array(layout.view_uv(point.to_array(), point.to_array()));
+        let _ = progress.sample(settings, to_view(uv), pressure, |batch| {
             record_uv_dabs(&mut active.replay, batch);
             if let Some(mirror) = &mirror {
-                for index in 0..batch.len() {
-                    if let Some(stamp) = batch.get(index).copied() {
-                        mirror.add_copies(&stamp, batch);
-                    }
+                let originals = batch.len();
+                for index in 0..originals {
+                    let mut stamp = batch[index];
+                    stamp.center = Vec2::from_array(layout.atlas_uv(stamp.center.to_array()));
+                    mirror.add_copies(&stamp, batch);
+                }
+                for copy in &mut batch[originals..] {
+                    copy.center = to_view(copy.center);
                 }
             }
-            if let Some(device) = &mut active.device {
-                match device.append_uv(batch) {
-                    Ok(tiles) => {
-                        active.display_tiles.extend(&tiles);
-                        active.canvas.dirty.extend(tiles);
+            crate::uv_stroke_state::paint_tiles(layout, batch, |batch| {
+                if let Some(device) = &mut active.device {
+                    match device.append_uv(batch) {
+                        Ok(tiles) => {
+                            active.display_tiles.extend(&tiles);
+                            active.canvas.dirty.extend(tiles);
+                        }
+                        Err(error) => {
+                            active.device = None;
+                            active.device_error = Some(format!("GPU brush failed: {error}"));
+                            return Err(());
+                        }
                     }
-                    Err(error) => {
-                        active.device = None;
-                        active.device_error = Some(format!("GPU brush failed: {error}"));
-                        return Err(());
-                    }
+                } else {
+                    texturecraft_paint::rasterize_uv(&mut active.canvas, &cache.gbuf, shape, batch);
                 }
-            } else {
-                texturecraft_paint::rasterize_uv(&mut active.canvas, &cache.gbuf, shape, batch);
-            }
 
-            Ok(())
+                Ok(())
+            })
         });
         self.stroke_painted();
     }
