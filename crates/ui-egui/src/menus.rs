@@ -697,7 +697,29 @@ pub fn shortcuts(app: &mut TextureCraftApp, ctx: &egui::Context) {
     crate::texture_set_list::take_keys(ctx, set_list_keys.0, set_list_keys.1);
 
     for id in &commands_to_invoke {
-        run_shortcut(app, ctx, id);
+        if id == "viewport.frame" {
+            frame_under_pointer(app, ctx);
+        } else {
+            run_shortcut(app, ctx, id);
+        }
+    }
+}
+
+/// Local shortcuts frame the canvas under the pointer. The menu and keys from floating panels frame both
+fn frame_under_pointer(app: &mut TextureCraftApp, ctx: &egui::Context) {
+    let over = |id| ctx.read_response(id).is_some_and(|view| view.enabled() && view.contains_pointer());
+    if over(crate::viewport::view_2d_id()) {
+        if enabled(app, "viewport.frame") {
+            app.uv_view_reset = true;
+        }
+    } else {
+        // The command frames the camera and also requests a UV reset. Keep only earlier UV requests over 3D
+        let camera_only = over(crate::viewport::view_3d_id());
+        let pending = app.uv_view_reset;
+        invoke(app, ctx, "viewport.frame");
+        if camera_only {
+            app.uv_view_reset = pending;
+        }
     }
 }
 
