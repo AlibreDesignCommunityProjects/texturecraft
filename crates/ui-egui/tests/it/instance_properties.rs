@@ -41,6 +41,60 @@ fn set_name(harness: &Harness<'_, TextureCraftApp>, layer: LayerId) -> String {
 }
 
 #[test]
+fn linked_layers_navigate_across_sets_from_both_ends_without_an_edit() {
+    let (mut h, first, source) = instance_harness(false);
+    let s = &mut h.state_mut().session;
+    let other = 1 - s.ts();
+    let second = LayerId(execute(s, "layer.instance", &json!({"layer": source.0, "ts": other})).unwrap()["layer"].as_u64().unwrap());
+    execute(s, "layer.select", &json!({"layer": source.0})).unwrap();
+    let history = s.history_labels();
+    h.run_steps(SETTLE_FRAMES);
+
+    let here = set_name(&h, source);
+    let there = set_name(&h, second);
+    let first_label = format!("{}. Steel ({here})", 2 - other);
+    let second_label = format!("{}. Steel ({there})", other + 1);
+    h.get_by_role_and_label(Role::Button, &format!("Steel ({here}, source)"));
+    h.get_by_role_and_label(Role::Button, &first_label);
+    h.get_by_role_and_label(Role::Button, &second_label).click();
+    h.run_steps(SETTLE_FRAMES);
+    assert_eq!(h.state().session.ts(), other);
+    assert_eq!(h.state().session.selected_layer(), Some(second));
+
+    h.get_by_role_and_label(Role::Button, &first_label).focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(SETTLE_FRAMES);
+    assert_eq!(h.state().session.selected_layer(), Some(first));
+    assert_ne!(h.state().session.ts(), other);
+    h.get_by_role_and_label(Role::Button, &format!("Steel {here}")).click();
+    h.run_steps(SETTLE_FRAMES);
+    assert_eq!(h.state().session.selected_layer(), Some(source));
+    assert_eq!(h.state().session.history_labels(), history);
+}
+
+#[test]
+fn linked_layers_row_buttons_reopen_properties_for_the_clicked_layer() {
+    use texturecraft_ui_egui::docking::Panel;
+
+    let (mut h, instance, source) = instance_harness(false);
+    execute(&mut h.state_mut().session, "layer.rename", &json!({"layer": instance.0, "name": "Trim"})).unwrap();
+    let history = h.state().session.history_labels();
+    let set = set_name(&h, instance);
+    for (layer, name) in [(source, "Steel"), (instance, "Trim")] {
+        h.state_mut().ui.dock.close(Panel::Properties);
+        h.run_steps(SETTLE_FRAMES);
+        assert!(!h.state().ui.dock.is_open(Panel::Properties));
+        h.get_by_role_and_label(Role::Button, &format!("Show linked layers for {name}")).click();
+        h.run_steps(SETTLE_FRAMES);
+        assert_eq!(h.state().session.selected_layer(), Some(layer));
+        assert!(h.state().ui.dock.is_open(Panel::Properties));
+        h.get_by_role_and_label(Role::Button, &format!("1. Trim ({set})"));
+        assert_eq!(h.state().session.history_labels(), history);
+    }
+}
+
+#[test]
 fn the_source_card_names_the_source_and_its_texture_set_and_a_click_selects_it() {
     let (mut harness, instance, source) = instance_harness(false);
     assert_eq!(harness.state().session.selected_layer(), Some(instance));

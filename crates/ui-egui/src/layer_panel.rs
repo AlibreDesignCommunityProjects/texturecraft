@@ -51,6 +51,8 @@ pub struct LayerPanel {
     /// The selected layer the panel last drew, and the one whose row scrolls into view because the selection moved to it (a pick on the mesh, a command)
     shown_selection: Option<LayerId>,
     pub(crate) reveal: Option<LayerId>,
+    /// The row link requested the top of Properties for this project and layer
+    pub(crate) reveal_links: Option<(u64, LayerId)>,
     /// Root passes when the pointer was over Layers and when Select All was pressed, in either order
     pub(crate) hovered_pass: Option<u64>,
     pub(crate) select_all_pass: Option<u64>,
