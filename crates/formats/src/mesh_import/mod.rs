@@ -146,6 +146,8 @@ pub(crate) struct RawMesh {
     // Nested maps allow borrowed lookups without allocating keys for every polygon
     group_index: HashMap<String, HashMap<String, usize>>,
     pub warnings: Vec<String>,
+    // Initial warnings from composing a USD scene, before polygon and UV diagnostics
+    scene_warning_count: usize,
     pub cameras: Vec<RawCamera>,
     /// Materials whose base color is not plain white (glTF).
     pub base_colors: Vec<RawBaseColor>,
@@ -309,10 +311,8 @@ pub fn import_mesh_bytes_with_uvs(file_name: &str, bytes: &[u8], rebuild_uvs: bo
 /// Keep USD scene warnings separate from ordinary UV diagnostics for the post-load notice
 fn read_scene(file_name: &str, bytes: &[u8]) -> Result<(RawMesh, Vec<String>)> {
     let mut raw = read(file_name, bytes)?;
-    let warnings = match extension(file_name).as_str() {
-        "usd" | "usda" | "usdc" | "usdz" => std::mem::take(&mut raw.warnings),
-        _ => Vec::new(),
-    };
+    let warnings = raw.warnings.drain(..raw.scene_warning_count).collect();
+    raw.scene_warning_count = 0;
     Ok((raw, warnings))
 }
 

@@ -46,7 +46,7 @@ fn usd_warnings_are_announced_once_and_can_be_dismissed_or_opened_in_the_log() {
     assert_eq!(h.state().session.mesh.triangle_count(), 1);
     let notice = h.get(by().label_contains(TITLE));
     assert_eq!(notice.accesskit_node().live(), egui::accesskit::Live::Polite);
-    let text = notice.accesskit_node().label().unwrap();
+    let text = notice.accesskit_node().value().unwrap();
     assert!(text.contains("MissingLeg") && text.contains("external references") && text.contains("variant sets"), "{text}");
     assert!(!text.contains("unwrap"));
     assert!(h.state().toasts.iter().any(|t| t.text.starts_with(TITLE) && t.until.is_infinite()));
@@ -56,7 +56,7 @@ fn usd_warnings_are_announced_once_and_can_be_dismissed_or_opened_in_the_log() {
 
     h.state_mut().run("file.reimportMesh", json!({"path": path})).unwrap();
     h.run_steps(4);
-    h.get(by().label_contains("MissingLeg"));
+    assert!(h.get(by().label_contains(TITLE)).accesskit_node().value().unwrap().contains("MissingLeg"));
     h.get_by_label("Open Log").click();
     h.run_steps(4);
     assert!(h.query(by().label_contains(TITLE)).is_none());
@@ -68,7 +68,7 @@ fn usd_warnings_follow_the_stored_mesh_and_leave_with_it() {
     let scene = format!("{TRIANGLE}{OMITTED}");
     let session = Session::from_mesh_bytes("scene.USD", scene.as_bytes(), 128, "scene").unwrap();
     let mut h = harness(Session::from_project_bytes(&session.to_project_bytes().unwrap()).unwrap());
-    h.get(by().label_contains("MissingLeg"));
+    assert!(h.get(by().label_contains(TITLE)).accesskit_node().value().unwrap().contains("MissingLeg"));
     h.state_mut().run("file.reimportMesh", json!({})).unwrap();
     h.run_steps(4);
     assert_eq!(h.query_all(by().label_contains(TITLE)).count(), 1);
