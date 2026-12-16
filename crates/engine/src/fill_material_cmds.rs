@@ -14,23 +14,26 @@ use crate::{EngineError, Result, Session, cmd};
 const CMD: &str = "layer.fill.material";
 
 pub fn specs() -> Vec<CommandSpec> {
-    vec![cmd!(
-        "material.blend",
-        "Blend two materials",
-        [],
-        None,
-        "{base, overlay: two plain built-in material IDs} — add two layers to the active set and select the overlay mask. Paint white to reveal it. Separate maps exports the weight in blendingMask",
-        crate::commands::always,
-        blend_materials
-    ), cmd!(
-        "layer.fill.material",
-        "Set fill material",
-        [],
-        None,
-        "{layer? | effect?: content fill effect id, material: built-in material id (not a smart material) | null (back to the channels' defaults)} — sets every channel the material writes, turns those channels on and the others off; the projection stays; linked fills are rejected",
-        has_layer,
-        set_material
-    )]
+    vec![
+        cmd!(
+            "material.blend",
+            "Blend two materials",
+            [],
+            None,
+            "{base, overlay: two plain built-in material IDs} — add two layers to the active set and select the overlay mask. Paint white to reveal it. Separate maps exports the weight in blendingMask",
+            crate::commands::always,
+            blend_materials
+        ),
+        cmd!(
+            "layer.fill.material",
+            "Set fill material",
+            [],
+            None,
+            "{layer? | effect?: content fill effect id, material: built-in material id (not a smart material) | null (back to the channels' defaults)} — sets every channel the material writes, turns those channels on and the others off; the projection stays; linked fills are rejected",
+            has_layer,
+            set_material
+        ),
+    ]
 }
 
 /// The built-in materials a fill can hold whole: the plain ones (smart materials are folders of layers)
@@ -62,9 +65,7 @@ fn blend_materials(session: &mut Session, params: &Value) -> Result<Value> {
     if session.stroke_active() || session.quick_mask.editing {
         return Err(bad(BLEND, "finish the stroke or quick mask before blending materials"));
     }
-    let plain = |key| {
-        strp(params, key).and_then(find).filter(|m| !m.smart).ok_or_else(|| bad(BLEND, format!("`{key}` must name a plain built-in material")))
-    };
+    let plain = |key| strp(params, key).and_then(find).filter(|m| !m.smart).ok_or_else(|| bad(BLEND, format!("`{key}` must name a plain built-in material")));
     let (base, overlay) = (plain("base")?, plain("overlay")?);
     let ts = session.ts();
     let (lower, upper) = session.edit("Blend two materials", |s| {

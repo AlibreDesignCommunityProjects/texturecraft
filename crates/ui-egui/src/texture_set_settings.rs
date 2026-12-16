@@ -138,9 +138,7 @@ fn blend_materials(app: &mut TextureCraftApp, sheet: &mut PropertySheet<'_>, ts:
     if app.session.doc.project.texture_sets[ts].has_channel(Channel::BlendingMask) {
         sheet.ui.label(tr("The new layers will cover the current Blending mask output."));
     }
-    if sheet.button(ic::PLUS, tr("Add material layers")).clicked()
-        && app.run("material.blend", json!({"base": pair[0], "overlay": pair[1]})).is_some()
-    {
+    if sheet.button(ic::PLUS, tr("Add material layers")).clicked() && app.run("material.blend", json!({"base": pair[0], "overlay": pair[1]})).is_some() {
         sheet.ui.data_mut(|d| d.remove::<[&'static str; 2]>(key));
     } else {
         sheet.ui.data_mut(|d| d.insert_temp(key, pair));
