@@ -125,12 +125,13 @@ pub(crate) fn collapsible(ui: &mut Ui, id: &str, title: &str, default_open: bool
     });
 }
 
-/// "Compute tangent space per fragment" (not available yet, so unticked and disabled).
+/// Shows the fixed tangent-space mode as a checked, disabled box. The 3D view, renderer and baker
+/// reconstruct the bitangent from the interpolated normal and tangent at each sample.
 pub(crate) fn tangent_space_row(ui: &mut Ui) {
     check_row(
         ui,
         Some(tr("Compute the tangent space of normal maps per pixel instead of per vertex")),
-        |ui| unavailable(ui.add_enabled(false, egui::Checkbox::new(&mut false, tr("Compute tangent space per fragment")))),
+        |ui| unavailable(ui.add_enabled(false, egui::Checkbox::new(&mut true, tr("Compute tangent space per fragment")))),
         |_| {},
     );
 }
