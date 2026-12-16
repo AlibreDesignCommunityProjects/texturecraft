@@ -21,6 +21,7 @@ use texturecraft_engine::{
     texel::TileImage,
 };
 use texturecraft_render::gpu_composite::{CompositeProgram, CompositeRegion, GPU_PIPELINES_PENDING, GPU_SURFACE_PENDING};
+use texturecraft_render::renderer::ViewportHeight;
 use texturecraft_render::{BakeVisualization, CageGeometry, Frame, Renderer, wgpu};
 #[cfg(not(target_arch = "wasm32"))]
 use texturecraft_render::{
@@ -1871,6 +1872,7 @@ const MASK_VIEW_BLANK: [u8; 4] = [38, 38, 38, 255];
 /// Paint callback for one view.
 pub struct ViewCallback {
     pub frame: Frame,
+    pub set_heights: Vec<ViewportHeight>,
     /// Scene changes, applied by the first view drawn this frame.
     pub sync: Mutex<Option<SceneSync>>,
     pub rect: egui::Rect,
@@ -2060,14 +2062,14 @@ impl CallbackTrait for ViewCallback {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(diagnostics) = &gpu.diagnostics {
             let started = crate::now_ms();
-            let draw = gpu.renderer.submit_view(device, queue, &self.frame);
+            let draw = gpu.renderer.submit_view_with_heights(device, queue, &self.frame, &self.set_heights);
             let (bytes, _) = gpu.renderer.material_cache_diagnostics();
             diagnostics.lock().unwrap_or_else(PoisonError::into_inner).record_draw(draw, crate::now_ms() - started, bytes);
         } else {
-            gpu.renderer.submit_view(device, queue, &self.frame);
+            gpu.renderer.submit_view_with_heights(device, queue, &self.frame, &self.set_heights);
         }
         #[cfg(target_arch = "wasm32")]
-        gpu.renderer.submit_view(device, queue, &self.frame);
+        gpu.renderer.submit_view_with_heights(device, queue, &self.frame, &self.set_heights);
         gpu.report_cache_usage();
         let failed = gpu.renderer.take_memory_failures();
         if !failed.is_empty() {
@@ -2720,7 +2722,7 @@ pub(crate) mod tests {
             visible: vec![true],
             overlay: Vec::new(),
         };
-        drop(ViewCallback { frame, sync: Mutex::new(Some(out)), rect: egui::Rect::ZERO, lost: gpu.lost.clone() });
+        drop(ViewCallback { frame, set_heights: Vec::new(), sync: Mutex::new(Some(out)), rect: egui::Rect::ZERO, lost: gpu.lost.clone() });
         let replay = gpu.sync(&mut s, None, None, 0, FRAME_BUDGET_MS);
         assert_eq!(replay.tiles.first().map(|t| (t.2, t.3)), Some((15, 15)), "a dropped callback must preserve the dab's priority");
         #[cfg(not(target_arch = "wasm32"))]

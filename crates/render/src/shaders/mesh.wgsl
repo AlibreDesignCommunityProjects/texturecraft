@@ -80,7 +80,7 @@ fn displaced(v: VIn) -> vec3<f32> {
     if (g.disp.x < 0.5) {
         return v.pos;
     }
-    return displace_by_height(v.pos, v.nrm, v.uv, t_height, samp, g.mode.z * g.disp.y, g.disp.z);
+    return displace_by_height(v.pos, v.nrm, v.uv, t_height, samp, set_height.strength * g.disp.y, g.disp.z);
 }
 
 @vertex
@@ -322,7 +322,7 @@ fn parallax_uv(uv: vec2<f32>, v_ts: vec3<f32>) -> vec2<f32> {
     let dx = dpdx(uv);
     let dy = dpdy(uv);
     // UV shift per unit of height along the ray (grazing angles capped).
-    let shift = vec2<f32>(v_ts.x, -v_ts.y) / max(v_ts.z, 0.15) * (g.mode.z / 16.0) * tile_scale(uv);
+    let shift = vec2<f32>(v_ts.x, -v_ts.y) / max(v_ts.z, 0.15) * (set_height.strength / 16.0) * tile_scale(uv);
     var prev_z = 1.0;
     var prev_d = 1.0 - textureSampleGrad(t_height, samp, uv + shift, dx, dy).r;
     // Heights at the top of the range already hide the ray at entry.
@@ -435,7 +435,7 @@ const DITHER_FRAME_STEP: vec2<f32> = vec2<f32>(17.0, 59.0);
 const LEGACY_DIELECTRIC_F0_SCALE: f32 = 0.08;
 
 // Match the axial and Sobel kernels in HeightToNormalMethod::slope
-fn height_slope(uv: vec2<f32>, ts: vec2<f32>) -> vec2<f32> {
+fn height_slope(uv: vec2<f32>, ts: vec2<f32>, smooth: bool) -> vec2<f32> {
     let r = textureSample(t_height, samp, uv + vec2<f32>(ts.x, 0.0)).r;
     let l = textureSample(t_height, samp, uv - vec2<f32>(ts.x, 0.0)).r;
     let d = textureSample(t_height, samp, uv + vec2<f32>(0.0, ts.y)).r;
@@ -446,7 +446,7 @@ fn height_slope(uv: vec2<f32>, ts: vec2<f32>) -> vec2<f32> {
     let ld = textureSample(t_height, samp, uv + vec2<f32>(-ts.x, ts.y)).r;
     let sharp = vec2<f32>(r - l, d - u) * 0.5;
     let sobel = vec2<f32>(ru + 2.0 * r + rd - lu - 2.0 * l - ld, ld + 2.0 * d + rd - lu - 2.0 * u - ru) / 8.0;
-    return select(sharp, sobel, g.uv_rotation.w > 0.5);
+    return select(sharp, sobel, smooth);
 }
 
 fn shade_mesh(i: VOut, front: bool) -> Shaded {
@@ -497,8 +497,8 @@ fn shade_mesh(i: VOut, front: bool) -> Shaded {
     let hc = hgt.r;
 
     // Match export (a unit height over 1/16 of a block's width or height tilts 45°), then combine with the tangent-space normal
-    let k = g.mode.z * g.disp.w * dims * g.height_slope.xy / 16.0 * tile_scale(uv);
-    let slope = height_slope(uv, ts);
+    let k = set_height.strength * set_height.in_normal * dims * vec2<f32>(1.0, set_height.y_factor) / 16.0 * tile_scale(uv);
+    let slope = height_slope(uv, ts, set_height.smooth > 0.5);
     let n_height = normalize(vec3<f32>(-slope.x * k.x, slope.y * k.y, 1.0));
 
     // The Normal texture holds the signed normal in half floats (flat is exactly +z)
@@ -741,7 +741,7 @@ fn fs_uv(i: VOut) -> @location(0) vec4<f32> {
         let dims = vec2<f32>(textureDimensions(t_height));
         let ts = 1.0 / dims;
         let k = g.mode.z * g.disp.w * dims * g.height_slope.xy / 16.0 * tile_scale(i.uv);
-        let slope = height_slope(i.uv, ts);
+        let slope = height_slope(i.uv, ts, g.uv_rotation.w > 0.5);
         let n_height = normalize(vec3<f32>(-slope.x * k.x, slope.y * k.y, 1.0));
         var n_detail = clamp(textureSample(t_nrm, samp, i.uv).rgb, vec3<f32>(-1.0), vec3<f32>(1.0));
         n_detail.y *= g.mode.w;

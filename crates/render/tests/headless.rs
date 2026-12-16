@@ -1,9 +1,9 @@
 use texturecraft_compose::{DisplayKind, ImageRes};
-use texturecraft_core::DisplaySettings;
+use texturecraft_core::{DisplaySettings, HeightToNormalMethod};
 use texturecraft_geom::glam::{Quat, Vec3};
 use texturecraft_geom::{OrbitCamera, primitives};
 use texturecraft_render::headless::Headless;
-use texturecraft_render::renderer::TAA_SAMPLES;
+use texturecraft_render::renderer::{TAA_SAMPLES, ViewportHeight};
 use texturecraft_render::{BakeOverlay, BakeVisualization, CageGeometry, Frame, NeutralMaterial, Shade, ViewKind};
 
 /// The UI's key light (`viewport::shade`).
@@ -71,7 +71,10 @@ fn setup() -> Option<(Headless, Frame)> {
 }
 
 fn setup_with(create: impl FnOnce() -> Result<Headless, String>) -> Option<(Headless, Frame)> {
-    let mut h = test_renderer(create)?;
+    test_renderer(create).map(setup_scene)
+}
+
+fn setup_scene(mut h: Headless) -> (Headless, Frame) {
     let mesh = primitives::material_ball();
     h.renderer.set_mesh(&h.device, &h.queue, &mesh, MESH_ID);
     let dimensions = (TEST_TEXTURE_RESOLUTION, TEST_TEXTURE_RESOLUTION);
@@ -82,7 +85,7 @@ fn setup_with(create: impl FnOnce() -> Result<Headless, String>) -> Option<(Head
     cam.frame(lo, hi);
     let frame =
         Frame { view_id: 1, size: [480, 360], kind: ViewKind::Scene, camera: cam, shade: Shade::default(), visible: vec![true, true], overlay: Vec::new() };
-    Some((h, frame))
+    (h, frame)
 }
 
 fn render(h: &mut Headless, frame: &Frame, name: &str) -> Img {
@@ -295,6 +298,58 @@ fn the_combined_normal_view_shows_the_shading_normal_unlit() {
     let b = render(&mut h, &shaded(&combined, |s| s.exposure_ev = 2.0), "normal_height_mesh_ev2");
     assert_ne!(a.px, base.px, "the view differs from the lit material");
     assert_eq!(a.px, b.px, "a data view ignores exposure");
+}
+
+#[test]
+fn each_3d_material_keeps_its_own_height_shading() {
+    let Some(gpu) = Headless::for_required_tests() else { return };
+    let (mut h, frame) = setup_scene(gpu);
+    let frame = shaded(&frame, |shade| {
+        shade.view_mode = 4;
+        shade.taa = false;
+    });
+    // The corners give the Sharp and Smooth kernels different slopes
+    upload_height(&mut h, |x, y| [if (x / 8 + y / 8) % 2 == 0 { 0.6 } else { -0.6 }, 0.0, 0.0, 0.0]);
+    let smooth = ViewportHeight { strength: 0.25, y_factor: 1.0, in_normal: true, method: HeightToNormalMethod::Smooth };
+    let replace = ViewportHeight { strength: 0.75, y_factor: 1.0, in_normal: false, method: HeightToNormalMethod::Sharp };
+    let heights = [smooth, replace];
+    let mut draw = |frame: &Frame, heights: [ViewportHeight; 2]| {
+        h.renderer.submit_view_with_heights(&h.device, &h.queue, frame, &heights);
+        let (w, _, px) = h.renderer.read_view(&h.device, &h.queue, frame.view_id).unwrap();
+        Img { w, px }
+    };
+    let mixed = draw(&frame, heights);
+    let first_selected = shaded(&frame, |shade| shade.height_strength = smooth.strength);
+    let other_selected = shaded(&frame, |shade| {
+        shade.height_in_normal = false;
+        shade.height_to_normal = HeightToNormalMethod::Sharp;
+        shade.height_strength = 0.75;
+    });
+    assert_same(&mixed, &draw(&first_selected, heights), "the active material's fallback does not override the drawn sets");
+    assert_same(&mixed, &draw(&other_selected, heights), "changing the fallback does not change either drawn set");
+
+    // Record where each set's contribution changes while the other set keeps its settings
+    let first_flat = draw(&frame, [ViewportHeight { in_normal: false, ..smooth }, replace]);
+    let second_raised = draw(&frame, [smooth, ViewportHeight { in_normal: true, ..replace }]);
+    let changed = |a: &Img, b: &Img| {
+        a.px.as_chunks::<4>()
+            .0
+            .iter()
+            .zip(b.px.as_chunks::<4>().0)
+            .map(|(a, b)| a.iter().zip(b).any(|(a, b)| a.abs_diff(*b) > 1))
+            .collect::<Vec<_>>()
+    };
+    let first = changed(&mixed, &first_flat);
+    let second = changed(&mixed, &second_raised);
+    assert!(first.iter().any(|&touched| touched) && second.iter().any(|&touched| touched), "each material responds to its own mixing mode");
+    assert!(first.iter().zip(second).any(|(&a, b)| a && !b), "the first material changes independently of the second");
+
+    for settings in [ViewportHeight { method: HeightToNormalMethod::Sharp, ..smooth }, ViewportHeight { strength: 0.05, ..smooth }] {
+        let edited = draw(&frame, [settings, replace]);
+        assert!(changed(&mixed, &edited).into_iter().any(|touched| touched), "each height setting affects its set even when the frame is unchanged");
+        let hidden = Frame { visible: vec![false, true], ..frame.clone() };
+        assert_same(&draw(&hidden, heights), &draw(&hidden, [settings, replace]), "the other material keeps its normal");
+    }
 }
 
 #[test]
