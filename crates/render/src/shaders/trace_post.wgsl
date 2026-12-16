@@ -1,6 +1,5 @@
-// GPU path tracing, after the samples: the edge-avoiding à-trous denoiser on demodulated radiance
-// and the display resolve (tone mapping over the studio backdrop or the environment), ports of
-// `Tracer::denoise` and `Tracer::rgba8`.
+// Filter demodulated path-traced radiance with the same edge-avoiding denoiser as the CPU tracer
+// Resolve the filtered scene and environment with the selected display effects
 
 struct Post {
     size: vec4<u32>,    // width, height, samples, à-trous step
@@ -17,7 +16,8 @@ struct Post {
 @group(0) @binding(2) var<storage, read> acc_alb: array<vec4<f32>>;
 @group(0) @binding(3) var<storage, read> acc_nrm: array<vec4<f32>>;
 @group(0) @binding(4) var<storage, read> acc_env: array<vec4<f32>>;
-// Denoise radiance and variance: read from `src`, write to `dst`. Bloom reuses `dst` as scratch.
+
+// Bloom reuses the denoiser's destination as scratch once the filtered result is in src
 @group(0) @binding(5) var<storage, read> src: array<vec4<f32>>;
 @group(0) @binding(6) var<storage, read_write> dst: array<vec4<f32>>;
 @group(0) @binding(7) var out: texture_storage_2d<rgba8unorm, write>;
@@ -50,6 +50,7 @@ fn denoise_init(@builtin(global_invocation_id) id: vec3<u32>) {
     if (id.x >= Q.size.x || id.y >= Q.size.y) {
         return;
     }
+
     let i = id.y * Q.size.x + id.x;
     let g = guide(i);
     let h = acc_hit[i];
@@ -67,6 +68,7 @@ fn denoise_step(@builtin(global_invocation_id) id: vec3<u32>) {
     if (id.x >= w || id.y >= h) {
         return;
     }
+
     let i = id.y * w + id.x;
     let p = guide(i);
     let ip = src[i];
@@ -74,6 +76,7 @@ fn denoise_step(@builtin(global_invocation_id) id: vec3<u32>) {
         dst[i] = ip;
         return;
     }
+
     let step = i32(Q.size.w);
     var kernel = array<f32, 5>(1.0 / 16.0, 1.0 / 4.0, 3.0 / 8.0, 1.0 / 4.0, 1.0 / 16.0);
     let sigma_l = 4.0 * sqrt(ip.w) + 1e-3;
@@ -87,11 +90,13 @@ fn denoise_step(@builtin(global_invocation_id) id: vec3<u32>) {
             if (qx < 0 || qy < 0 || qx >= i32(w) || qy >= i32(h)) {
                 continue;
             }
+
             let qi = u32(qy) * w + u32(qx);
             let q = guide(qi);
             if (!q.hit) {
                 continue;
             }
+
             let iq = src[qi];
             let wn = pow(max(dot(p.normal, q.normal), 0.0), 64.0);
             let wz = exp(-abs(p.depth - q.depth) / (0.01 * max(p.depth, 1e-3) * f32(step)));
@@ -109,7 +114,7 @@ fn denoise_step(@builtin(global_invocation_id) id: vec3<u32>) {
     }
 }
 
-// The viewport's plain background (matches post.wgsl).
+// Match the viewport's plain background gradient
 fn backdrop(uv: vec2<f32>) -> vec3<f32> {
     return mix(Q.back_top.rgb, Q.back_bottom.rgb, uv.y);
 }
@@ -119,6 +124,7 @@ fn tonemap(hdr: vec3<f32>) -> vec3<f32> {
     if (Q.display.y < 0.5) {
         return min(x, vec3<f32>(1.0));
     }
+
     let v = x * 0.6;
     return clamp((v * (v * 2.51 + 0.03)) / (v * (v * 2.43 + 0.59) + 0.14), vec3<f32>(0.0), vec3<f32>(1.0));
 }
@@ -138,7 +144,7 @@ fn trace_scene(i: u32) -> vec4<f32> {
     return vec4<f32>(select(vec3<f32>(0.0), mean, hits > 0.0), hits / n);
 }
 
-fn trace_backdrop(xy: vec2<u32>, glow: vec3<f32>) -> vec3<f32> {
+fn shade_background(xy: vec2<u32>, glow: vec3<f32>) -> vec3<f32> {
     let uv = (vec2<f32>(xy) + 0.5) / vec2<f32>(Q.size.xy);
     let i = xy.y * Q.size.x + xy.x;
     let misses = f32(max(Q.size.z, 1u)) - acc_alb[i].w;
@@ -146,23 +152,26 @@ fn trace_backdrop(xy: vec2<u32>, glow: vec3<f32>) -> vec3<f32> {
     if (misses > 0.0) {
         return mix(back, tonemap(acc_env[i].rgb / misses + glow), clamp(Q.display.z, 0.0, 1.0));
     }
+
     return back;
 }
 
 fn shade_px(xy: vec2<i32>) -> vec3<f32> {
     let p = vec2<u32>(clamp(xy, vec2<i32>(0), vec2<i32>(Q.size.xy) - 1));
     let scene = trace_scene(p.y * Q.size.x + p.x);
-    return mix(trace_backdrop(p, vec3<f32>(0.0)), tonemap(scene.rgb), scene.a);
+    return mix(shade_background(p, vec3<f32>(0.0)), tonemap(scene.rgb), scene.a);
 }
 
 fn bloom_texel(p: vec2<u32>) -> vec3<f32> {
     let i = Q.bloom_from.z + p.y * Q.bloom_from.x + p.x;
     if (Q.bloom_from.w == 1u) {
         let scene = trace_scene(i);
+
         // The environment accumulator contains only misses, making this contribution premultiplied
         let environment = acc_env[i].rgb * (clamp(Q.display.z, 0.0, 1.0) / f32(max(Q.size.z, 1u)));
         return scene.rgb * scene.a + environment;
     }
+
     return dst[i].rgb;
 }
 
@@ -177,25 +186,28 @@ fn sample_bloom(uv: vec2<f32>) -> vec3<f32> {
     return mix(top, bottom, t.y);
 }
 
-// The viewport's dual filter and soft-knee bright pass over the denoised, premultiplied scene.
+// Match the viewport's dual filter and soft-knee bright pass on the denoised radiance
 @compute @workgroup_size(8, 8)
 fn bloom_down(@builtin(global_invocation_id) id: vec3<u32>) {
     if (any(id.xy >= Q.bloom_to.xy)) {
         return;
     }
+
     let uv = (vec2<f32>(id.xy) + 0.5) / vec2<f32>(Q.bloom_to.xy);
     let h = 1.0 / vec2<f32>(Q.bloom_from.xy);
     let opposite = vec2<f32>(h.x, -h.y);
     var c = (sample_bloom(uv) * 4.0 + sample_bloom(uv - h) + sample_bloom(uv + h)
         + sample_bloom(uv + opposite) + sample_bloom(uv - opposite)) / 8.0;
     if (Q.bloom_from.w == 1u) {
+        const BRIGHTNESS_FLOOR: f32 = 1e-4;
         let threshold = Q.back_top.w;
         let knee = threshold * 0.5;
         let brightness = max(c.r, max(c.g, c.b)) * Q.display.x;
         var soft = clamp(brightness - threshold + knee, 0.0, 2.0 * knee);
-        soft = soft * soft / (4.0 * knee + 1e-4);
-        c *= max(soft, brightness - threshold) / max(brightness, 1e-4);
+        soft = soft * soft / (4.0 * knee + BRIGHTNESS_FLOOR);
+        c *= max(soft, brightness - threshold) / max(brightness, BRIGHTNESS_FLOOR);
     }
+
     dst[Q.bloom_to.z + id.y * Q.bloom_to.x + id.x] = vec4<f32>(c, 1.0);
 }
 
@@ -204,6 +216,7 @@ fn bloom_up(@builtin(global_invocation_id) id: vec3<u32>) {
     if (any(id.xy >= Q.bloom_to.xy)) {
         return;
     }
+
     let uv = (vec2<f32>(id.xy) + 0.5) / vec2<f32>(Q.bloom_to.xy);
     let h = 1.0 / vec2<f32>(Q.bloom_from.xy);
     let horizontal = vec2<f32>(2.0 * h.x, 0.0);
@@ -221,34 +234,44 @@ fn hash12(p: vec2<f32>) -> f32 {
     return fract((p3.x + p3.y) * p3.z);
 }
 
-// Display pixels: denoised scene with glow, then display-linear sharpening and vignette, then sRGB grain.
+// Sharpen in display-linear space and apply grain after sRGB encoding
 @compute @workgroup_size(8, 8)
 fn resolve(@builtin(global_invocation_id) id: vec3<u32>) {
     if (any(id.xy >= Q.size.xy)) {
         return;
     }
+
     let center = vec2<f32>(id.xy) + 0.5;
     let uv = center / vec2<f32>(Q.size.xy);
     let scene = trace_scene(id.y * Q.size.x + id.x);
-    let base = mix(trace_backdrop(id.xy, vec3<f32>(0.0)), tonemap(scene.rgb), scene.a);
+    let base = mix(shade_background(id.xy, vec3<f32>(0.0)), tonemap(scene.rgb), scene.a);
     var color = base;
+
     if (Q.effects.x > 0.0) {
         let glow = sample_bloom(uv) * Q.effects.x;
-        color = mix(trace_backdrop(id.xy, glow), tonemap(scene.rgb + glow), scene.a);
+        color = mix(shade_background(id.xy, glow), tonemap(scene.rgb + glow), scene.a);
     }
+
     if (Q.effects.z > 0.0) {
+        const SHARPEN_GAIN: f32 = 2.0;
         let xy = vec2<i32>(id.xy);
         let blurred = (shade_px(xy - vec2<i32>(1, 0)) + shade_px(xy + vec2<i32>(1, 0))
             + shade_px(xy - vec2<i32>(0, 1)) + shade_px(xy + vec2<i32>(0, 1))) * 0.25;
-        color = max(color + (base - blurred) * Q.effects.z * 2.0, vec3<f32>(0.0));
+        color = max(color + (base - blurred) * Q.effects.z * SHARPEN_GAIN, vec3<f32>(0.0));
     }
+
     if (Q.effects.y > 0.0) {
-        let q = length(uv * 2.0 - 1.0) * 0.70710678;
-        color *= 1.0 - Q.effects.y * q * q * q;
+        const VIGNETTE_CORNER_SCALE: f32 = 0.70710678;
+        let radius = length(uv * 2.0 - 1.0) * VIGNETTE_CORNER_SCALE;
+        color *= 1.0 - Q.effects.y * radius * radius * radius;
     }
+
     var encoded = to_srgb(color);
     if (Q.effects.w > 0.0) {
-        encoded += (hash12(center) - 0.5) * Q.effects.w * 0.12 * (1.0 - abs(luminance(encoded) * 2.0 - 1.0) * 0.6);
+        const GRAIN_GAIN: f32 = 0.12;
+        const GRAIN_FALLOFF: f32 = 0.6;
+        encoded += (hash12(center) - 0.5) * Q.effects.w * GRAIN_GAIN * (1.0 - abs(luminance(encoded) * 2.0 - 1.0) * GRAIN_FALLOFF);
     }
+
     textureStore(out, vec2<i32>(id.xy), vec4<f32>(encoded, 1.0));
 }

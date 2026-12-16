@@ -25,7 +25,8 @@ use wgpu::util::DeviceExt;
 
 use crate::Renderer;
 use crate::ibl::EnvImage;
-use crate::trace::trace_effects::{BLOOM_GAIN, BLOOM_LEVELS, BLOOM_THRESHOLD, bloom_sizes};
+use crate::renderer::{BLOOM_GAIN, BLOOM_LEVELS, BLOOM_THRESHOLD};
+use crate::trace::trace_effects::bloom_sizes;
 use crate::trace::{TraceDisplay, TraceScene, TraceSettings};
 
 /// Depth of the shader's BVH traversal stack (`STACK` in trace.wgsl).
@@ -52,9 +53,9 @@ const POST_SLOTS: usize = STEPS.len() + 2 * BLOOM_LEVELS - 1;
 
 fn bloom_layout(size: [u32; 2]) -> [[u32; 4]; BLOOM_LEVELS] {
     let mut offset = 0;
-    bloom_sizes(size).map(|[w, h]| {
-        let level = [w, h, offset, 0];
-        offset += w * h;
+    bloom_sizes(size).map(|[width, height]| {
+        let level = [width, height, offset, 0];
+        offset += width * height;
         level
     })
 }
@@ -643,9 +644,10 @@ impl GpuTracer {
         if bytes > limits.max_storage_buffer_binding_size.min(limits.max_buffer_size) {
             return Err(format!("a {width}×{height} render exceeds this GPU's buffer limit"));
         }
+
         // The pyramid fits in one existing full frame unless the image has only a few pixels
-        let [w, h, offset, _] = bloom_layout([width, height])[BLOOM_LEVELS - 1];
-        let scratch_bytes = bytes.max(u64::from(offset + w * h) * stride);
+        let [last_width, last_height, offset, _] = bloom_layout([width, height])[BLOOM_LEVELS - 1];
+        let scratch_bytes = bytes.max(u64::from(offset + last_width * last_height) * stride);
 
         if let Some(accumulation) = self.acc.as_ref().filter(|accumulation| (accumulation.width, accumulation.height) == (width, height)) {
             for buffer in &accumulation.acc {
@@ -767,6 +769,7 @@ impl GpuTracer {
 
     /// Display pixels into `out` (an [`GpuTracer::output_texture`] of the render's size):
     /// denoised when `display.denoise`, with the same display effects as [`crate::trace::Tracer::rgba8`].
+    /// Call once per submission because the post uniforms are rewritten.
     pub fn resolve(
         &mut self,
         device: &wgpu::Device,
@@ -779,18 +782,19 @@ impl GpuTracer {
         let dims = [acc.width, acc.height];
 
         let flag = |b: bool| if b { 1.0 } else { 0.0 };
-        let [t, b] = display.background;
+        let [top, bottom] = display.background;
         let effects = display.effects;
         let levels = (effects.bloom > 0.0).then(|| bloom_layout(dims));
         let raw = PostRaw {
             size: [acc.width, acc.height, self.samples, 0],
             display: [display.exposure, flag(display.aces), display.env_opacity, flag(display.denoise)],
-            back_top: [t[0], t[1], t[2], BLOOM_THRESHOLD],
-            back_bottom: [b[0], b[1], b[2], 0.0],
+            back_top: [top[0], top[1], top[2], BLOOM_THRESHOLD],
+            back_bottom: [bottom[0], bottom[1], bottom[2], 0.0],
             effects: [effects.bloom * BLOOM_GAIN, effects.vignette, effects.sharpen, effects.grain],
             bloom_from: levels.map_or([0; 4], |levels| levels[0]),
             bloom_to: [0; 4],
         };
+
         let stride = self.post_stride as usize;
         let mut bytes = vec![0u8; stride * POST_SLOTS];
         let mut write = |slot, raw: &PostRaw| {
@@ -800,6 +804,7 @@ impl GpuTracer {
         for (i, step) in STEPS.iter().enumerate() {
             write(i, &PostRaw { size: [acc.width, acc.height, self.samples, *step], ..raw });
         }
+
         if let Some(levels) = &levels {
             for (i, &to) in levels.iter().enumerate() {
                 let from = if i == 0 { [acc.width, acc.height, 0, 1] } else { levels[i - 1] };
@@ -809,6 +814,7 @@ impl GpuTracer {
                 write(STEPS.len() + BLOOM_LEVELS + i, &PostRaw { bloom_from: pair[1], bloom_to: pair[0], ..raw });
             }
         }
+
         queue.write_buffer(&self.post, 0, &bytes);
         let post = wgpu::BufferBinding { buffer: &self.post, offset: 0, size: wgpu::BufferSize::new(size_of::<PostRaw>() as u64) };
 
@@ -829,6 +835,7 @@ impl GpuTracer {
             cpass.set_bind_group(0, bg, &[slot as u32 * self.post_stride]);
             cpass.dispatch_workgroups(w.div_ceil(WORKGROUP), h.div_ceil(WORKGROUP), 1);
         };
+
         if display.denoise && self.denoised_samples != Some(self.samples) {
             // The five steps alternate b, a, b, a, b, leaving the result in illum[0]
             run(&self.init_pipe, &a, 0, dims);
@@ -837,8 +844,9 @@ impl GpuTracer {
             }
             self.denoised_samples = Some(self.samples);
         }
+
         if let Some(levels) = &levels {
-            // The five denoise steps leave the result in illum[0]; the bloom passes reuse illum[1]
+            // Bloom reuses the spare buffer without overwriting the denoised result
             for (i, &[w, h, _, _]) in levels.iter().enumerate() {
                 run(&self.bloom_down_pipe, &a, STEPS.len() + i, [w, h]);
             }
@@ -846,6 +854,7 @@ impl GpuTracer {
                 run(&self.bloom_up_pipe, &a, STEPS.len() + BLOOM_LEVELS + i, [w, h]);
             }
         }
+
         run(&self.resolve_pipe, &a, 0, dims);
         true
     }
@@ -1039,6 +1048,7 @@ mod tests {
         let mut encoder = device.create_command_encoder(&Default::default());
         tracer.reset(device, &mut encoder, width, height).unwrap();
         queue.submit([encoder.finish()]);
+
         tracer.samples = SAMPLES;
         let acc = tracer.acc.as_ref().unwrap();
         let rows: Vec<_> = rows.collect();
@@ -1051,8 +1061,10 @@ mod tests {
     fn resolve_post_effect_fixture(headless: &Headless, tracer: &mut GpuTracer, output: &wgpu::Texture, display: &TraceDisplay) -> Vec<u8> {
         let (device, queue) = (&headless.device, &headless.queue);
         let mut encoder = device.create_command_encoder(&Default::default());
+
         assert!(tracer.resolve(device, queue, &mut encoder, display, &output.create_view(&Default::default())));
         queue.submit([encoder.finish()]);
+
         crate::readback::Readback::blocking(device, queue, output).unwrap().2
     }
 
@@ -1063,12 +1075,13 @@ mod tests {
         let Some((headless, mut tracer)) = gpu() else { return };
         let [width, height] = SIZE;
         upload_post_effect_fixture(&headless, &mut tracer, accumulations());
-        let device = &headless.device;
-        let output = GpuTracer::output_texture(device, width, height);
-        let mut resolve = |display: &TraceDisplay| resolve_post_effect_fixture(&headless, &mut tracer, &output, display);
+        let output = GpuTracer::output_texture(&headless.device, width, height);
         let display = TraceDisplay::from_display(&texturecraft_core::project::DisplaySettings::default());
+
+        let mut resolve = |display: &TraceDisplay| resolve_post_effect_fixture(&headless, &mut tracer, &output, display);
         let raw = resolve(&display);
         let display = TraceDisplay { denoise: true, ..display };
+
         assert_ne!(resolve(&display), raw, "the fixture visibly exercises the denoiser");
         assert_each_effect(|effects| resolve(&TraceDisplay { effects, ..display }));
         assert_eq!(tracer.samples(), SAMPLES);
@@ -1081,6 +1094,7 @@ mod tests {
         let Some((headless, mut tracer)) = gpu() else { return };
         let [width, height] = SIZE;
         let output = GpuTracer::output_texture(&headless.device, width, height);
+
         assert_environment_bloom(|brightness, displays| {
             upload_post_effect_fixture(&headless, &mut tracer, environment_accumulations(brightness));
             let results = displays.map(|display| resolve_post_effect_fixture(&headless, &mut tracer, &output, &display));
@@ -1232,7 +1246,7 @@ mod tests {
             let values: Vec<_> = WHITE.iter().chain(extra).copied().collect();
             let env = EnvImage { width: 8, height: 4, data: vec![[1.0; 3]; 32] };
             let scene = sphere_scene(&mut h, env, &values);
-            let d = TraceDisplay {
+            let display = TraceDisplay {
                 exposure: 0.5,
                 aces: false,
                 env_opacity: 1.0,
@@ -1240,7 +1254,9 @@ mod tests {
                 background: crate::DEFAULT_BACKGROUND,
                 effects: Default::default(),
             };
-            let (w, _, px) = t.render(&h.device, &h.queue, &h.renderer, &scene, &camera(), &TraceSettings { bounces: 8 }, &d, [64, 48], 256).unwrap();
+
+            let (w, _, px) = t.render(&h.device, &h.queue, &h.renderer, &scene, &camera(), &TraceSettings { bounces: 8 }, &display, [64, 48], 256).unwrap();
+
             assert!(accumulation(&h, &t).iter().all(|v| v.iter().all(|c| c.is_finite())), "{name}: no NaN or infinity");
             let at = |x: u32, y: u32| texturecraft_texel::srgb_to_linear(px[((y * w + x) * 4 + 1) as usize] as f32 / 255.0);
             assert!((at(0, 0) - 0.5).abs() < 0.02, "{name}: background {}", at(0, 0));
@@ -1269,7 +1285,7 @@ mod tests {
         for (name, values, lens) in [("every lobe", &values[..], None), ("glass under a thin lens", &glass[..], Some([3.2, 0.2]))] {
             let mut scene = sphere_scene(&mut h, crate::ibl::environment("Studio Contrast", 256), values);
             (scene.lens, scene.ior) = (lens, 1.45);
-            let d = TraceDisplay {
+            let display = TraceDisplay {
                 exposure: 1.0,
                 aces: true,
                 env_opacity: 0.5,
@@ -1278,12 +1294,14 @@ mod tests {
                 effects: Default::default(),
             };
             let settings = TraceSettings { bounces: 6 };
-            let (_, _, gpu) = t.render(&h.device, &h.queue, &h.renderer, &scene, &camera(), &settings, &d, [48, 36], 1024).unwrap();
+
+            let (_, _, gpu) = t.render(&h.device, &h.queue, &h.renderer, &scene, &camera(), &settings, &display, [48, 36], 1024).unwrap();
             let mut cpu = Tracer::new(48, 36);
             for _ in 0..1024 {
                 cpu.pass(&scene, &camera(), &settings);
             }
-            assert_region_means_match(name, &gpu, &cpu.rgba8(&d), 48, 36, 3.0);
+
+            assert_region_means_match(name, &gpu, &cpu.rgba8(&display), 48, 36, 3.0);
         }
     }
 
@@ -1341,9 +1359,11 @@ mod tests {
                 );
             }
         }
+
         let sizes: Vec<u32> = h.renderer.display_textures()[0].iter().map(|t| t.width()).collect();
         assert_eq!(sizes[0], 1, "base color stays a placeholder");
         assert_eq!(sizes[1], 64, "roughness and metallic are full size");
+
         let mesh = Arc::new(primitives::sphere(1.0, 32, 16));
         let bvh = Arc::new(Bvh::new(&mesh));
         let env = crate::ibl::environment("Studio Contrast", 256);
@@ -1361,15 +1381,17 @@ mod tests {
             Arc::new(env),
             0.0,
         );
-        let d =
+        let display =
             TraceDisplay { exposure: 1.0, aces: true, env_opacity: 0.5, denoise: false, background: crate::DEFAULT_BACKGROUND, effects: Default::default() };
         let settings = TraceSettings { bounces: 4 };
-        let (_, _, gpu) = t.render(&h.device, &h.queue, &h.renderer, &scene, &camera(), &settings, &d, [48, 36], 1024).unwrap();
+
+        let (_, _, gpu) = t.render(&h.device, &h.queue, &h.renderer, &scene, &camera(), &settings, &display, [48, 36], 1024).unwrap();
         let mut cpu = Tracer::new(48, 36);
         for _ in 0..1024 {
             cpu.pass(&scene, &camera(), &settings);
         }
-        assert_region_means_match("varying roughness, default base color", &gpu, &cpu.rgba8(&d), 48, 36, 3.0);
+
+        assert_region_means_match("varying roughness, default base color", &gpu, &cpu.rgba8(&display), 48, 36, 3.0);
     }
 
     #[test]
@@ -1379,7 +1401,7 @@ mod tests {
 
         // A dark, glossy dielectric shows mostly its F0
         let values = [(BaseColor, [0.02; 3]), (Metallic, [0.0; 3]), (Roughness, [0.15; 3]), (SpecularLevel, [1.0; 3])];
-        let d =
+        let trace_display =
             TraceDisplay { exposure: 1.0, aces: true, env_opacity: 0.5, denoise: false, background: crate::DEFAULT_BACKGROUND, effects: Default::default() };
         let settings = TraceSettings { bounces: 4 };
         let mut sphere_brightness = Vec::new();
@@ -1388,12 +1410,14 @@ mod tests {
             let display = texturecraft_core::DisplaySettings { ior: 1.8, ior_specular, ..Default::default() };
             let mut scene = sphere_scene(&mut h, crate::ibl::environment("Studio Contrast", 256), &values);
             (scene.ior, scene.dielectric_f0_scale) = (display.ior, display.dielectric_f0_scale());
-            let (_, _, gpu) = t.render(&h.device, &h.queue, &h.renderer, &scene, &camera(), &settings, &d, [48, 36], 1024).unwrap();
+
+            let (_, _, gpu) = t.render(&h.device, &h.queue, &h.renderer, &scene, &camera(), &settings, &trace_display, [48, 36], 1024).unwrap();
             let mut cpu = Tracer::new(48, 36);
             for _ in 0..1024 {
                 cpu.pass(&scene, &camera(), &settings);
             }
-            assert_region_means_match(&format!("IOR specular {ior_specular}"), &gpu, &cpu.rgba8(&d), 48, 36, 3.0);
+
+            assert_region_means_match(&format!("IOR specular {ior_specular}"), &gpu, &cpu.rgba8(&trace_display), 48, 36, 3.0);
             sphere_brightness.push(gpu.as_chunks::<4>().0.iter().map(|pixel| pixel[..3].iter().map(|v| u32::from(*v)).sum::<u32>()).sum::<u32>());
         }
 
@@ -1434,11 +1458,12 @@ mod tests {
         let mut cam = OrbitCamera::default();
         cam.frame(lo, hi);
         let scene = TraceScene::new(mesh.clone(), Arc::new(Bvh::new(&mesh)), Vec::new(), Arc::new(crate::ibl::environment("Studio Soft", 1024)), 0.0);
-        let (settings, d) = (
+        let (settings, display) = (
             TraceSettings::default(),
             TraceDisplay { exposure: 1.0, aces: true, env_opacity: 0.0, denoise: true, background: crate::DEFAULT_BACKGROUND, effects: Default::default() },
         );
-        let run = |t: &mut GpuTracer, n| t.render(&h.device, &h.queue, &h.renderer, &scene, &cam, &settings, &d, [1920, 1080], n).unwrap();
+        let run = |t: &mut GpuTracer, n| t.render(&h.device, &h.queue, &h.renderer, &scene, &cam, &settings, &display, [1920, 1080], n).unwrap();
+
         run(&mut t, 8);
         let t0 = std::time::Instant::now();
         run(&mut t, 8);
@@ -1446,6 +1471,7 @@ mod tests {
         let t0 = std::time::Instant::now();
         run(&mut t, 520);
         let gpu = 512.0 / (t0.elapsed().as_secs_f64() - base);
+
         let mut cpu_t = Tracer::new(1920, 1080);
         cpu_t.pass(&scene, &cam, &settings);
         let t0 = std::time::Instant::now();
@@ -1453,6 +1479,7 @@ mod tests {
             cpu_t.pass(&scene, &cam, &settings);
         }
         let cpu = 16.0 / t0.elapsed().as_secs_f64();
+
         eprintln!("1080p material ball: GPU {gpu:.0} samples/s, CPU {cpu:.1} samples/s, {:.1}x", gpu / cpu);
     }
 }

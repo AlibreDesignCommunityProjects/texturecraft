@@ -23,6 +23,7 @@ pub(crate) fn accumulations() -> impl Iterator<Item = [[f32; 4]; 4]> {
         let depth = if bright { 1.0 } else { 2.0 };
         let hits = SAMPLES as f32;
         let variance = if noisy { 0.3 } else { 0.0 };
+
         [
             [intensity * hits, intensity * hits, intensity * hits, (intensity.powi(2) + variance) * hits],
             [hits, hits, hits, hits],
@@ -97,10 +98,12 @@ fn cpu_fixture(rows: impl Iterator<Item = [[f32; 4]; 4]>) -> Tracer {
     let [width, height] = SIZE;
     let mut tracer = Tracer::new(width, height);
     tracer.samples = SAMPLES;
+
     for (pixel, [hit, albedo, normal, environment]) in tracer.acc.iter_mut().zip(rows) {
         let rgb = |[r, g, b, _]: [f32; 4]| Vec3::new(r, g, b);
         *pixel = Px { hit: rgb(hit), hit_lum2: hit[3], albedo: rgb(albedo), normal: rgb(normal), depth: normal[3], env: rgb(environment), hits: albedo[3] };
     }
+
     tracer
 }
 
@@ -111,6 +114,7 @@ fn post_effects_resolve_after_cpu_denoise() {
     let raw = tracer.rgba8(&display);
     let display = TraceDisplay { denoise: true, ..display };
     let finished = tracer.try_freeze_display(&display).unwrap();
+
     assert_ne!(finished.try_rgba8(display.effects).unwrap(), raw, "the fixture visibly exercises the denoiser");
     assert_each_effect(|effects| {
         let during = tracer.rgba8(&TraceDisplay { effects, ..display });

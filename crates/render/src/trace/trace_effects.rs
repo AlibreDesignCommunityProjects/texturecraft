@@ -4,16 +4,16 @@ use rayon::prelude::*;
 use texturecraft_core::project::DisplaySettings;
 use texturecraft_geom::glam::{Vec2, Vec3};
 
+use crate::renderer::{BLOOM_GAIN, BLOOM_LEVELS, BLOOM_THRESHOLD};
+
 use super::trace_pixel::TracePixel;
 use super::{TraceDisplay, backdrop};
 
-// Match the viewport bloom pyramid and its scene-linear calibration
-pub(crate) const BLOOM_LEVELS: usize = 5;
-pub(crate) const BLOOM_THRESHOLD: f32 = 1.0;
-pub(crate) const BLOOM_GAIN: f32 = 0.15;
 const BLOOM_EPSILON: f32 = 1e-4;
 const VIGNETTE_CORNER_SCALE: f32 = std::f32::consts::FRAC_1_SQRT_2;
 const SHARPEN_GAIN: f32 = 2.0;
+
+// Match the viewport grain hash and its luminance falloff
 const GRAIN_GAIN: f32 = 0.12;
 const GRAIN_FALLOFF: f32 = 0.6;
 const GRAIN_LUMINANCE: Vec3 = Vec3::new(0.2126, 0.7152, 0.0722);
@@ -32,6 +32,7 @@ pub struct TraceEffects {
 impl TraceEffects {
     pub(super) fn from_display(display: &DisplaySettings) -> Self {
         let amount = |value: f32| if display.post_effects { value.clamp(0.0, 1.0) } else { 0.0 };
+
         Self { bloom: amount(display.bloom), vignette: amount(display.vignette), sharpen: amount(display.sharpen), grain: amount(display.grain) }
     }
 }
@@ -54,20 +55,24 @@ fn pixel_count([w, h]: [u32; 2]) -> usize {
 
 fn sample(uv: Vec2, [w, h]: [u32; 2], get: &impl Fn(usize) -> Vec3) -> Vec3 {
     let position = (uv * Vec2::new(w as f32, h as f32) - Vec2::splat(0.5)).clamp(Vec2::ZERO, Vec2::new((w - 1) as f32, (h - 1) as f32));
-    let x = position.x as usize;
-    let y = position.y as usize;
+
+    // A large image's last texel can round up to its dimension in f32
+    let x = (position.x as usize).min(w as usize - 1);
+    let y = (position.y as usize).min(h as usize - 1);
     let next_x = (x + 1).min(w as usize - 1);
     let next_y = (y + 1).min(h as usize - 1);
     let row = y * w as usize;
     let next_row = next_y * w as usize;
-    let f = position.fract();
-    get(row + x).lerp(get(row + next_x), f.x).lerp(get(next_row + x).lerp(get(next_row + next_x), f.x), f.y)
+    let fraction = position.fract();
+
+    get(row + x).lerp(get(row + next_x), fraction.x).lerp(get(next_row + x).lerp(get(next_row + next_x), fraction.x), fraction.y)
 }
 
 fn downsample(uv: Vec2, size: [u32; 2], get: &impl Fn(usize) -> Vec3) -> Vec3 {
     let texel = Vec2::ONE / Vec2::new(size[0] as f32, size[1] as f32);
     let opposite = Vec2::new(texel.x, -texel.y);
     let read = |uv| sample(uv, size, get);
+
     (read(uv) * 4.0 + read(uv - texel) + read(uv + texel) + read(uv + opposite) + read(uv - opposite)) / 8.0
 }
 
@@ -79,6 +84,7 @@ fn upsample(uv: Vec2, size: [u32; 2], get: &impl Fn(usize) -> Vec3) -> Vec3 {
     let read = |uv| sample(uv, size, get);
     let cardinal = read(uv - horizontal) + read(uv + horizontal) + read(uv - vertical) + read(uv + vertical);
     let diagonal = read(uv + texel) + read(uv - texel) + read(uv + opposite) + read(uv - opposite);
+
     (cardinal + diagonal * 2.0) / 12.0
 }
 
@@ -87,6 +93,7 @@ fn bright_pass(color: Vec3, exposure: f32) -> Vec3 {
     let brightness = color.max_element() * exposure;
     let soft = (brightness - BLOOM_THRESHOLD + knee).clamp(0.0, 2.0 * knee);
     let soft = soft * soft / (4.0 * knee + BLOOM_EPSILON);
+
     color * (soft.max(brightness - BLOOM_THRESHOLD) / brightness.max(BLOOM_EPSILON))
 }
 
@@ -94,6 +101,7 @@ fn bloom(size: [u32; 2], display: &TraceDisplay, pixel: &(impl Fn(usize) -> Trac
     let sizes = bloom_sizes(size);
     let env_opacity = display.env_opacity.clamp(0.0, 1.0);
     let mut levels: [Vec<Vec3>; BLOOM_LEVELS] = std::array::from_fn(|_| Vec::new());
+
     for (level, dims) in sizes.into_iter().enumerate() {
         let count = pixel_count(dims);
         let (previous, current) = levels.split_at_mut(level);
@@ -125,6 +133,7 @@ fn grain(encoded: Vec3, xy: Vec2, amount: f32) -> Vec3 {
     hash += Vec3::splat(hash.dot(Vec3::new(hash.y, hash.z, hash.x) + HASH_OFFSET));
     let noise = ((hash.x + hash.y) * hash.z).fract() - 0.5;
     let luminance = encoded.dot(GRAIN_LUMINANCE);
+
     encoded + Vec3::splat(noise * amount * GRAIN_GAIN * (1.0 - (luminance * 2.0 - 1.0).abs() * GRAIN_FALLOFF))
 }
 
@@ -142,21 +151,26 @@ pub(super) fn encode(size: [u32; 2], display: &TraceDisplay, pixel: impl Fn(usiz
         let uv = pixel_uv(i, size);
         let source = pixel(i);
         let studio = backdrop(uv, display);
-        let base = source.shade(display, studio, Vec3::ZERO);
-        let mut color = base;
-        if !glow.is_empty() {
+        let shade = |amount| source.shade(display, studio, amount);
+        let mut color = if glow.is_empty() {
+            shade(Vec3::ZERO)
+        } else {
             let amount = sample(uv, bloom_size, &|i| glow[i]) * (effects.bloom * BLOOM_GAIN);
-            color = source.shade(display, studio, amount);
-        }
+            shade(amount)
+        };
+
         if effects.sharpen > 0.0 {
             let left = if i % width == 0 { i } else { i - 1 };
             let right = if i % width == width - 1 { i } else { i + 1 };
             let below = if i < count - width { i + width } else { i };
             let above = if i >= width { i - width } else { i };
-            let shade = |index| pixel(index).shade(display, backdrop(pixel_uv(index, size), display), Vec3::ZERO);
-            let blurred = (shade(left) + shade(right) + shade(above) + shade(below)) * 0.25;
+
+            let base = if glow.is_empty() { color } else { shade(Vec3::ZERO) };
+            let shade_neighbor = |index| pixel(index).shade(display, backdrop(pixel_uv(index, size), display), Vec3::ZERO);
+            let blurred = (shade_neighbor(left) + shade_neighbor(right) + shade_neighbor(above) + shade_neighbor(below)) * 0.25;
             color = (color + (base - blurred) * effects.sharpen * SHARPEN_GAIN).max(Vec3::ZERO);
         }
+
         if effects.vignette > 0.0 {
             let radius = (uv * 2.0 - Vec2::ONE).length() * VIGNETTE_CORNER_SCALE;
             color *= 1.0 - effects.vignette * radius * radius * radius;
@@ -172,4 +186,26 @@ pub(super) fn encode(size: [u32; 2], display: &TraceDisplay, pixel: impl Fn(usiz
     });
 
     Ok(rgba)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Vec3, bloom_sizes, downsample, pixel_count, pixel_uv};
+
+    #[test]
+    fn bloom_samples_stay_inside_images_beyond_single_pixel_precision() {
+        // At this size the last texel index rounds up to the image dimension in f32
+        let side = (1 << f32::MANTISSA_DIGITS) + 4;
+        for size in [[side, 1], [1, side]] {
+            let level = bloom_sizes(size)[0];
+            let last = pixel_uv(pixel_count(level) - 1, level);
+
+            let color = downsample(last, size, &|index| {
+                assert!(index < pixel_count(size), "out-of-bounds bloom sample {index} in {size:?}");
+                Vec3::ONE
+            });
+
+            assert_eq!(color, Vec3::ONE, "a constant image must stay constant at the edge");
+        }
+    }
 }
