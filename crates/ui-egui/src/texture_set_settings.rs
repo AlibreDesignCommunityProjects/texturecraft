@@ -136,9 +136,9 @@ fn blend_materials(app: &mut TextureCraftApp, sheet: &mut PropertySheet<'_>, ts:
 
     sheet.ui.label(tr("Paint white on the overlay mask to reveal it. Export the Blending mask channel with Separate maps."));
     if app.session.doc.project.texture_sets[ts].has_channel(Channel::BlendingMask) {
-        sheet.ui.label(tr("The new folders will cover the current Blending mask output."));
+        sheet.ui.label(tr("The new layers will cover the current Blending mask output."));
     }
-    if sheet.button(ic::PLUS, tr("Add material folders")).clicked()
+    if sheet.button(ic::PLUS, tr("Add material layers")).clicked()
         && app.run("material.blend", json!({"base": pair[0], "overlay": pair[1]})).is_some()
     {
         sheet.ui.data_mut(|d| d.remove::<[&'static str; 2]>(key));

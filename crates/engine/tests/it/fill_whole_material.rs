@@ -25,14 +25,14 @@ fn channels(s: &Session, id: u64) -> Vec<Channel> {
 
 #[test]
 fn material_blend_paints_and_exports_one_weight_and_survives_reload() {
-    let mut s = session();
+    let mut s = Session::new_project("Whole material", primitives::builtin("sphere").unwrap(), "builtin:sphere", None, 128).unwrap();
     let before = s.doc.project.clone();
     let command = json!({"base": "steel", "overlay": "copper"});
     let reply = execute(&mut s, "material.blend", &command).unwrap();
     let top = LayerId(reply["overlay"].as_u64().unwrap());
     assert_eq!(s.selected_layer(), Some(top));
     assert_eq!(s.target, texturecraft_engine::StackTarget::Mask);
-    assert_eq!(s.doc.project.layer(top).unwrap().children().len(), 2);
+    assert!(matches!(s.doc.project.layer(top).unwrap().content_effects[0].kind, EffectKind::Material(_)));
     execute(&mut s, "edit.undo", &Value::Null).unwrap();
     assert_eq!(s.doc.project.texture_sets, before.texture_sets);
     assert_eq!(s.doc.project.layers, before.layers);
@@ -93,7 +93,7 @@ fn material_blend_survives_reenabling_metallic_and_the_export_weight() {
 
 #[test]
 fn material_blend_rejects_invalid_materials_and_active_strokes_before_adding_channels() {
-    let mut s = session();
+    let mut s = Session::new_project("Whole material", primitives::builtin("sphere").unwrap(), "builtin:sphere", None, 128).unwrap();
     let before = s.doc.project.clone();
     for invalid in [json!({"base": "missing", "overlay": "copper"}), json!({"base": "steel", "overlay": "steel_painted_worn"})] {
         assert!(execute(&mut s, "material.blend", &invalid).is_err());

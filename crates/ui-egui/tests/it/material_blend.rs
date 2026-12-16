@@ -20,15 +20,15 @@ fn material_blend_in_settings_selects_the_overlay_mask() {
     h.run_steps(3);
     h.get_by_role_and_label(Role::Button, "Overlay material · Copper").click();
     h.run_steps(5);
-    h.get_by_label("Brass").click();
+    h.get_by_role_and_label(Role::ListBoxOption, "Brass").click();
     h.run_steps(4);
     h.get_by_role_and_label(Role::Button, "Overlay material · Brass");
-    h.get_by_role_and_label(Role::Button, "Add material folders").click();
+    h.get_by_role_and_label(Role::Button, "Add material layers").click();
     h.run_steps(4);
     let s = &h.state().session;
     let overlay = s.doc.project.layer(s.selected_layer().unwrap()).unwrap();
     assert_eq!(s.target, StackTarget::Mask);
     assert!(s.doc.project.texture_sets[s.ts()].has_channel(Channel::BlendingMask));
-    assert!(overlay.children().iter().any(|id| s.doc.project.layer(*id).unwrap().name == "Brass"));
-    assert!(h.query_by_label("Add material folders").is_none());
+    assert!(overlay.content_effects.iter().any(|effect| effect.name == "Brass"));
+    assert!(h.query_by_label("Add material layers").is_none());
 }

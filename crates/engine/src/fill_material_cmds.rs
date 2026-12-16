@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
-use texturecraft_core::{Channel, EffectKind, Fill, Layer, LayerId, LayerKind, Mask, MaskBackground, Project, Source};
+use texturecraft_core::{Channel, Effect, EffectKind, Fill, Layer, LayerId, LayerKind, Mask, MaskBackground, Project, Source};
 
 use crate::commands::{CommandSpec, bad, has_layer, strp};
 use crate::layer_cmds::{FillTarget, fill_mut, fill_target};
@@ -19,7 +19,7 @@ pub fn specs() -> Vec<CommandSpec> {
         "Blend two materials",
         [],
         None,
-        "{base, overlay: two plain built-in material IDs} — add two folders to the active set and select the overlay mask. Paint white to reveal it. Separate maps exports the weight in blendingMask",
+        "{base, overlay: two plain built-in material IDs} — add two layers to the active set and select the overlay mask. Paint white to reveal it. Separate maps exports the weight in blendingMask",
         crate::commands::always,
         blend_materials
     ), cmd!(
@@ -38,37 +38,23 @@ pub fn whole_materials() -> impl Iterator<Item = &'static SmartMaterial> {
     MATERIALS.iter().filter(|material| !material.smart)
 }
 
-/// Keep the material and its export weight under the same mask, even after a fill is replaced
-fn material_folder(project: &mut Project, ts: usize, material: &SmartMaterial, overlay: bool) -> Result<LayerId> {
-    let channels = project.texture_set(ts)?.channel_list();
-    let mut surface = whole_fill(project, material, &channels)?;
-    surface.material = Some(material.id.to_owned());
-    let mut enabled = Vec::new();
-    for &channel in surface.sources.keys() {
-        if Channel::LOBES.contains(&channel) {
-            project.texture_set_mut(ts)?.add_channel(channel);
-        }
-        if project.texture_set(ts)?.has_channel(channel) {
-            enabled.push(channel);
-        }
-    }
-
-    let id = project.alloc_id();
-    let name = if overlay { "Overlay material" } else { "Base material" };
-    let mut folder = Layer::new(id, name, LayerKind::folder(), &project.texture_set(ts)?.channel_list());
-    if overlay {
-        folder.mask = Some(Mask::new(MaskBackground::Black));
-    }
-    project.insert_layer(ts, folder, None, false)?;
-
-    let fill = Layer::new(project.alloc_id(), material.label, LayerKind::Fill(surface), &enabled);
-    project.insert_layer(ts, fill, Some(id), true)?;
+/// The layer supplies defaults for channels missing from either recipe. The material
+/// effect writes only its own channels, leaving the export weight under the same mask
+fn blend_layer(project: &mut Project, ts: usize, channels: &[Channel], material: &SmartMaterial, mut surface: Fill, overlay: bool) -> Result<LayerId> {
     let value = if overlay { 1.0 } else { 0.0 };
     let sources = BTreeMap::from([(Channel::BlendingMask, Source::Uniform([value; 3]))]);
-    let weight = Fill { sources, ..Fill::default() };
-    let layer = Layer::new(project.alloc_id(), "Blending mask", LayerKind::Fill(weight), &[Channel::BlendingMask]);
-    project.insert_layer(ts, layer, Some(id), true)?;
-    Ok(id)
+    let defaults = Fill { sources, ..Fill::default() };
+    let name = if overlay { "Overlay material" } else { "Base material" };
+    let mut layer = Layer::new(project.alloc_id(), name, LayerKind::Fill(defaults), channels);
+    if overlay {
+        layer.mask = Some(Mask::new(MaskBackground::Black));
+    }
+
+    surface.material = Some(material.id.to_owned());
+    let mut effect = Effect::new(project.alloc_id(), EffectKind::Material(surface));
+    effect.name = material.label.to_owned();
+    layer.content_effects.push(effect);
+    project.insert_layer(ts, layer, None, false)
 }
 
 fn blend_materials(session: &mut Session, params: &Value) -> Result<Value> {
@@ -83,9 +69,20 @@ fn blend_materials(session: &mut Session, params: &Value) -> Result<Value> {
     let ts = session.ts();
     let (lower, upper) = session.edit("Blend two materials", |s| {
         let project = &mut s.doc.project;
-        project.texture_set_mut(ts)?.add_channel(Channel::BlendingMask);
-        let lower = material_folder(project, ts, base, false)?;
-        let upper = material_folder(project, ts, overlay, true)?;
+        let channels = project.texture_set(ts)?.channel_list();
+        let lower_fill = whole_fill(project, base, &channels)?;
+        let upper_fill = whole_fill(project, overlay, &channels)?;
+        let set = project.texture_set_mut(ts)?;
+        set.add_channel(Channel::BlendingMask);
+        for channel in Channel::LOBES {
+            if lower_fill.sources.contains_key(&channel) || upper_fill.sources.contains_key(&channel) {
+                set.add_channel(channel);
+            }
+        }
+        let mut enabled = set.channel_list();
+        enabled.retain(|c| *c == Channel::BlendingMask || lower_fill.sources.contains_key(c) || upper_fill.sources.contains_key(c));
+        let lower = blend_layer(project, ts, &enabled, base, lower_fill, false)?;
+        let upper = blend_layer(project, ts, &enabled, overlay, upper_fill, true)?;
         Ok((lower, upper))
     })?;
     session.select_one(ts, upper);
