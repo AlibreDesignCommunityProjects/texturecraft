@@ -77,7 +77,6 @@ impl TraceSet {
         }
     }
 
-
     /// The strength of the height slope in the shaded normal (0 when normal mixing replaces it)
     pub fn normal_height_strength(&self) -> f32 {
         if self.height_in_normal { self.height_strength } else { 0.0 }
@@ -700,9 +699,8 @@ fn surface(scene: &TraceScene, triangle: u32, u: f32, v: f32, origin: Vec3, dire
     });
 
     let painted = sample_channel(Channel::Normal);
-    let baked = surface_texel.and_then(|(set, [width, height], [x, y])| {
-        set.baked_normal.as_ref()?.normal_at(x, y, (width, height), &set.composite.block_scales)
-    });
+    let baked =
+        surface_texel.and_then(|(set, [width, height], [x, y])| set.baked_normal.as_ref()?.normal_at(x, y, (width, height), &set.composite.block_scales));
     let packed = baked.map_or(painted, |base| texturecraft_core::blend::rnm(base, painted));
     let detail = (Vec3::from(packed) * 2.0 - Vec3::ONE).normalize_or(Vec3::Z);
     let tangent_normal = rnm(height_normal, detail);
