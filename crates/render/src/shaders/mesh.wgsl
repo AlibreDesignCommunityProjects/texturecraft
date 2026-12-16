@@ -435,7 +435,7 @@ const DITHER_FRAME_STEP: vec2<f32> = vec2<f32>(17.0, 59.0);
 const LEGACY_DIELECTRIC_F0_SCALE: f32 = 0.08;
 
 // Match the axial and Sobel kernels in HeightToNormalMethod::slope
-fn height_slope(uv: vec2<f32>, ts: vec2<f32>, smooth: bool) -> vec2<f32> {
+fn height_slope(uv: vec2<f32>, ts: vec2<f32>, use_sobel: bool) -> vec2<f32> {
     let r = textureSample(t_height, samp, uv + vec2<f32>(ts.x, 0.0)).r;
     let l = textureSample(t_height, samp, uv - vec2<f32>(ts.x, 0.0)).r;
     let d = textureSample(t_height, samp, uv + vec2<f32>(0.0, ts.y)).r;
@@ -446,7 +446,7 @@ fn height_slope(uv: vec2<f32>, ts: vec2<f32>, smooth: bool) -> vec2<f32> {
     let ld = textureSample(t_height, samp, uv + vec2<f32>(-ts.x, ts.y)).r;
     let sharp = vec2<f32>(r - l, d - u) * 0.5;
     let sobel = vec2<f32>(ru + 2.0 * r + rd - lu - 2.0 * l - ld, ld + 2.0 * d + rd - lu - 2.0 * u - ru) / 8.0;
-    return select(sharp, sobel, smooth);
+    return select(sharp, sobel, use_sobel);
 }
 
 fn shade_mesh(i: VOut, front: bool) -> Shaded {
@@ -498,7 +498,7 @@ fn shade_mesh(i: VOut, front: bool) -> Shaded {
 
     // Match export (a unit height over 1/16 of a block's width or height tilts 45°), then combine with the tangent-space normal
     let k = set_height.strength * set_height.in_normal * dims * vec2<f32>(1.0, set_height.y_factor) / 16.0 * tile_scale(uv);
-    let slope = height_slope(uv, ts, set_height.smooth > 0.5);
+    let slope = height_slope(uv, ts, set_height.use_sobel > 0.5);
     let n_height = normalize(vec3<f32>(-slope.x * k.x, slope.y * k.y, 1.0));
 
     // The Normal texture holds the signed normal in half floats (flat is exactly +z)
