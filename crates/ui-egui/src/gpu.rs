@@ -1483,8 +1483,8 @@ impl GpuLink {
                 (Some(ts), Some(device)) if !(ts == active && demand.has_brush()) && !session.caches[ts].dirty.is_empty() => {
                     if self.overview_job.is_some() || out.overview.is_some() {
                         self.pending_overviews.insert(ts);
-                    } else if let Some(snapshot) = session.overview_snapshot(ts, 128) {
-                        self.overview_job = OverviewJob::start(ts, snapshot, device);
+                    } else {
+                        self.overview_job = OverviewJob::start(ts, session, device);
                     }
                     None
                 }
@@ -4484,7 +4484,7 @@ pub(crate) mod tests {
         let worker = Arc::downgrade(&device);
         let mut session = Session::new_project("overview", primitives::plane(1.0, 1), "builtin:plane", None, 512).unwrap();
         execute(&mut session, "layer.add.fill", &json!({"color": [1.0, 0.0, 0.0]})).unwrap();
-        let job = OverviewJob::start(0, session.overview_snapshot(0, 128).unwrap(), device);
+        let job = OverviewJob::start(0, &session, device);
 
         // The worker waits at the gate until the job is gone; its device goes when it exits
         drop(job);
@@ -4575,7 +4575,7 @@ pub(crate) mod tests {
         // Deliver snapshots after the command without depending on worker timing.
         let pending = |s: &Session| {
             let (send, result) = std::sync::mpsc::channel();
-            let job = OverviewJob { ts: 0, result, cancel: Arc::default() };
+            let job = OverviewJob { ts: 0, material_revision: s.caches[0].material_revision, result, cancel: Arc::default() };
             (Some(job), send, s.overview_snapshot(0, 128).unwrap())
         };
         let (mut combined, send, snapshot) = pending(&s);
@@ -4609,7 +4609,7 @@ pub(crate) mod tests {
         // The GPU still has a second set whose overview runs
         link.sets.push(link.sets[0]);
         let (_running, result) = std::sync::mpsc::channel();
-        link.overview_job = Some(OverviewJob { ts: 1, result, cancel: Arc::default() });
+        link.overview_job = Some(OverviewJob { ts: 1, material_revision: session.caches[0].material_revision, result, cancel: Arc::default() });
         drop(link.sync(&mut session, None, None, 0, 0.0));
         assert!(link.overview_job.is_none(), "the removed set's overview job is dropped");
     }
@@ -4624,7 +4624,7 @@ pub(crate) mod tests {
         execute(&mut s, "layer.add.paint", &json!({})).unwrap();
         drop(link.sync(&mut s, None, None, 0, 0.0));
         let (_running, result) = std::sync::mpsc::channel();
-        link.overview_job = Some(OverviewJob { ts: s.ts(), result, cancel: Arc::default() });
+        link.overview_job = Some(OverviewJob { ts: s.ts(), material_revision: s.caches[s.ts()].material_revision, result, cancel: Arc::default() });
         drop(link.sync(&mut s, None, None, 0, 0.0));
         assert!(link.overview_job.is_some(), "without a brush the overview keeps running");
 
