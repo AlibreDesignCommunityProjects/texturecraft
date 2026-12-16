@@ -839,6 +839,7 @@ fn open_project(app: &mut TextureCraftApp, path: &str) {
     if app.run("file.open", json!({"path": path})).is_some() {
         remember(app, path);
         app.ui.mode = Mode::Painting;
+        app.offer_newer_copies();
     } else {
         app.recovery_failed(path);
     }

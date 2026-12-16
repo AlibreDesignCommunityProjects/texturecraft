@@ -1,12 +1,13 @@
 //! After a run that did not close normally, a dialog offers the autosave copies it left that may hold work their saved
-//! projects lack: recover one, show it in its folder, or discard it. What is left unanswered is offered again
+//! projects lack: recover one, show it in its folder, or discard it. What is left unanswered is offered again. Opening
+//! a saved project offers its own such copies the same way
 
 use std::collections::HashSet;
 use std::path::Path;
 
 use egui::{Role, Ui, WidgetInfo};
 use serde_json::json;
-use texturecraft_engine::autosave_cmds::{AutosaveCopy, current_copy_version, recovery_copies};
+use texturecraft_engine::autosave_cmds::{AutosaveCopy, current_copy_version, newer_copies_of, recovery_copies};
 use texturecraft_engine::session_marker::SessionMarker;
 
 use crate::autosave_name::project_stem;
@@ -40,6 +41,8 @@ pub(crate) struct AutosaveRecovery {
     focus_row: Option<usize>,
     /// The copy being opened: the dialog says so for a frame before the app stops to read it
     opening: Option<RecoveryOpening>,
+    /// The name of the saved project whose copies opening it offered, while no interrupted run's copies are listed
+    opened_project: Option<String>,
 }
 
 impl TextureCraftApp {
@@ -107,6 +110,44 @@ impl TextureCraftApp {
         true
     }
 
+    /// Offer the autosave copies of the saved project just opened that may hold work its file lacks, as after an
+    /// interrupted run. The desktop app only: scripted runs never watch the sessions
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn offer_newer_copies(&mut self) {
+        let Some(project) = self.session.path.clone().filter(|_| self.session_recovery_enabled) else { return };
+        let folder = user_dir(crate::autosave_name::AUTOSAVE_DIR);
+        let own = self.session_marker.as_ref().map(|marker| marker.id().to_owned());
+        let claimed: HashSet<&str> =
+            self.autosave_recovery.as_ref().map_or_else(HashSet::new, |recovery| recovery.markers.iter().map(SessionMarker::id).collect());
+        let found = match newer_copies_of(&folder, Path::new(&project), own.as_deref(), &claimed) {
+            Ok(found) => found,
+            Err(error) => {
+                log::warn!("could not look for autosave copies of {project}: {error}");
+                self.toast(trf("Could not look for unsaved work: {error}", &[("error", &error)]), true);
+                self.announce_latest_toast();
+                return;
+            }
+        };
+        let Some(first) = found.first().map(|copy| copy.path.clone()) else { return };
+
+        let recovery = self.autosave_recovery.get_or_insert_with(|| AutosaveRecovery::new(Vec::new(), Vec::new()));
+        if recovery.markers.is_empty() {
+            // Only this project's copies: another project's stay in the folder and are offered when it opens again
+            recovery.copies = found;
+            recovery.deleting = None;
+            recovery.opened_project = Some(self.session.doc.project.name.clone());
+        } else {
+            // Newest first, ahead of the interrupted runs' copies
+            let fresh: Vec<AutosaveCopy> = found.into_iter().filter(|copy| !recovery.copies.iter().any(|listed| listed.path == copy.path)).collect();
+            recovery.copies.splice(0..0, fresh);
+        }
+        recovery.shared_names = shared_names(&recovery.copies);
+        recovery.closed = false;
+        if let Some(index) = recovery.copies.iter().position(|copy| copy.path == first) {
+            recovery.focus(index);
+        }
+    }
+
     /// Restore keyboard focus and announce an error after an attempted recovery
     pub(crate) fn recovery_failed(&mut self, path: &str) {
         if let Some(recovery) = &mut self.autosave_recovery
@@ -147,17 +188,12 @@ impl AutosaveRecovery {
         offered.shrink_to_fit();
         retire_answered(&mut markers, &offered);
 
-        let shared_names = shared_names(&offered);
-        Ok((!offered.is_empty()).then_some(Self {
-            markers,
-            copies: offered,
-            shared_names,
-            closed: false,
-            deleting: None,
-            page: 0,
-            focus_row: Some(0),
-            opening: None,
-        }))
+        Ok((!offered.is_empty()).then(|| Self::new(markers, offered)))
+    }
+
+    fn new(markers: Vec<SessionMarker>, copies: Vec<AutosaveCopy>) -> Self {
+        let shared_names = shared_names(&copies);
+        Self { markers, copies, shared_names, closed: false, deleting: None, page: 0, focus_row: Some(0), opening: None, opened_project: None }
     }
 
     fn focus(&mut self, index: usize) {
@@ -282,7 +318,10 @@ pub(crate) fn show(app: &mut TextureCraftApp, ctx: &egui::Context) {
 
     // Leave the offered copies available while the user works in another project
     crate::windows::tool_dialog(ctx, DIALOG_ID, tr("Recover Unsaved Work"), &mut open).default_width(DIALOG_WIDTH_POINTS).show(ctx, |ui| {
-        ui.label(tr("TextureCraft did not close normally. These autosave copies may hold work your saved projects lack."));
+        match &recovery.opened_project {
+            Some(project) => ui.label(trf("These autosave copies of {name} may hold work its saved file lacks.", &[("name", project)])),
+            None => ui.label(tr("TextureCraft did not close normally. These autosave copies may hold work your saved projects lack.")),
+        };
         ui.separator();
 
         let pages = recovery.copies.len().div_ceil(COPIES_PER_PAGE);

@@ -204,6 +204,60 @@ fn an_interrupted_runs_copies_are_offered_until_answered() {
     check_shared_names(&folder);
     check_stale_after_prompt(&folder, false);
     check_stale_after_prompt(&folder, true);
+    check_opened_project(&folder);
+}
+
+/// A copy of the saved project `saved` named `name`, written by the run `run`
+fn copy_of(folder: &Path, name: &str, saved: &Path, run: Option<&str>) -> PathBuf {
+    let copy = folder.join(format!("{name}-copy-0123456789abcdef.tcraft"));
+    execute(&mut project(name), "file.saveCopy", &serde_json::json!({ "path": copy })).unwrap();
+    record_origin(&copy, Some(saved), run).unwrap();
+    copy
+}
+
+/// Opening a saved project offers its copies that may hold work the file lacks, and only those
+fn check_opened_project(folder: &Path) {
+    // The checks above leave interrupted runs' copies unanswered, which would share the dialog
+    for entry in std::fs::read_dir(folder).unwrap() {
+        std::fs::remove_file(entry.unwrap().path()).unwrap();
+    }
+
+    let projects = tempfile::tempdir().unwrap();
+    let desk = projects.path().join("desk.tcraft");
+    let other = projects.path().join("other.tcraft");
+    for (path, name) in [(&desk, "desk"), (&other, "other")] {
+        execute(&mut project(name), "file.save", &serde_json::json!({ "path": path })).unwrap();
+    }
+
+    let finished = SessionMarker::start(folder).unwrap();
+    let left = copy_of(folder, "left", &desk, Some(finished.id()));
+    finished.retire().unwrap();
+    let running = SessionMarker::start(folder).unwrap();
+    let busy = copy_of(folder, "busy", &desk, Some(running.id()));
+    let covered = copy_of(folder, "covered", &desk, None);
+    let hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    std::fs::File::options().write(true).open(&covered).unwrap().set_modified(hour_ago).unwrap();
+    let elsewhere = copy_of(folder, "elsewhere", &other, None);
+
+    let mut harness = start();
+    assert!(!offers(&harness, "left"), "nothing is offered before the project opens");
+
+    texturecraft_ui_egui::windows::open_path(harness.state_mut(), desk.to_str().unwrap());
+    harness.run_steps(3);
+    assert_eq!(harness.state().session.path.as_deref(), desk.to_str(), "the saved project opened");
+    assert!(offers(&harness, "left"), "a copy newer than the opened project is offered");
+    assert!(harness.query_by_label("These autosave copies of desk may hold work its saved file lacks.").is_some());
+    assert!(!offers(&harness, "busy"), "a running app may still write its copy");
+    assert!(!offers(&harness, "covered"), "a later save covers an older copy");
+    assert!(!offers(&harness, "elsewhere"), "another project's copy waits for that project");
+
+    press(&mut harness, "Not now");
+    assert!(!offers(&harness, "left"));
+    harness.state_mut().finish_session();
+    running.retire().unwrap();
+    for copy in [left, busy, covered, elsewhere] {
+        std::fs::remove_file(&copy).unwrap();
+    }
 }
 
 fn check_restarted_copy(folder: &Path) {

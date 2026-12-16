@@ -125,6 +125,17 @@ impl SessionMarker {
         valid_id(id) && folder.join(format!("{id}.{MARKER_EXT}")).is_file()
     }
 
+    /// Whether an app is holding the marker of the run `id` in `folder` right now. A marker this app has claimed
+    /// reads as held too
+    pub(crate) fn held(folder: &Path, id: &str) -> bool {
+        if !valid_id(id) {
+            return false;
+        }
+
+        let Ok(file) = File::open(folder.join(format!("{id}.{MARKER_EXT}"))) else { return false };
+        matches!(file.try_lock_shared(), Err(TryLockError::WouldBlock))
+    }
+
     /// The id this run's autosave records carry
     pub fn id(&self) -> &str {
         &self.id

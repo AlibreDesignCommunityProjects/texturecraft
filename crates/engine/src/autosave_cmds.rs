@@ -76,7 +76,7 @@ fn folder_of(session: &Session, params: &Value, command: &str) -> Result<std::pa
 #[cfg(not(target_arch = "wasm32"))]
 pub use crate::autosave_copy::AutosaveCopy;
 #[cfg(not(target_arch = "wasm32"))]
-pub use native::{copies, current_copy_version, held_by_another_run, is_current_copy, record_origin, recovery_copies};
+pub use native::{copies, current_copy_version, held_by_another_run, is_current_copy, newer_copies_of, record_origin, recovery_copies};
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
@@ -168,6 +168,21 @@ mod native {
     /// Newer copies from the runs claimed for recovery, newest first
     pub fn recovery_copies(folder: &Path, interrupted: &HashSet<&str>) -> std::io::Result<Vec<AutosaveCopy>> {
         scan_copies(folder, Some(interrupted))
+    }
+
+    /// The copies in `folder` made from the saved project `project` that may hold work it lacks, newest first. A copy
+    /// this run (`own`) wrote is left out, and so is one whose run is still going and may write it again. `claimed`: the
+    /// interrupted runs this app holds for recovery, whose markers read as held
+    pub fn newer_copies_of(folder: &Path, project: &Path, own: Option<&str>, claimed: &HashSet<&str>) -> std::io::Result<Vec<AutosaveCopy>> {
+        let project = absolute(project);
+        let mut copies = scan_copies(folder, None)?;
+        copies.retain(|copy| {
+            copy.newer
+                && copy.saved_project.as_deref().is_some_and(|saved| Path::new(saved) == project)
+                && copy.session.as_deref().is_none_or(|run| own != Some(run) && (claimed.contains(run) || !SessionMarker::held(folder, run)))
+        });
+
+        Ok(copies)
     }
 
     fn scan_copies(folder: &Path, interrupted: Option<&HashSet<&str>>) -> std::io::Result<Vec<AutosaveCopy>> {
