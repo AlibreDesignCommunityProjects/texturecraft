@@ -741,34 +741,39 @@ mod tests {
         assert!(!scene.sets[0].composite.channels.is_empty());
     }
 
-    #[test]
-    fn replace_normal_keeps_the_bake_out_of_both_tracers() {
+    fn compare_baked_normal(mut render: impl FnMut(&mut Session) -> Vec<u8>) {
         let mesh = texturecraft_engine::geom::primitives::sphere(1.0, 32, 16);
         let mut session = Session::new_project("Normal", mesh, "builtin:sphere", None, 128).unwrap();
         let baked = session.doc.baked.entry(0).or_default();
         baked.resolution = 1;
         baked.maps.insert(texturecraft_engine::core::BakedMap::Normal, Arc::new(vec![0.9, 0.5, 0.8]));
+        let combined = render(&mut session);
+        execute(&mut session, "textureSet.settings", &json!({"normalMixing":"replace"})).unwrap();
+        let replaced = render(&mut session);
+        assert!(combined.iter().zip(&replaced).filter(|(a, b)| a.abs_diff(**b) > 10).count() > 32);
+        execute(&mut session, "edit.undo", &json!({})).unwrap();
+        assert_eq!(render(&mut session), combined);
+    }
+
+    #[test]
+    fn replace_normal_keeps_the_bake_out_of_the_cpu_tracer() {
+        let settings = TraceSettings { bounces: 2 };
+        compare_baked_normal(|s| path_trace(s, [32, 24], s.camera, 32, &settings, texturecraft_render::DEFAULT_BACKGROUND).unwrap().2);
+    }
+
+    #[test]
+    fn replace_normal_keeps_the_bake_out_of_the_gpu_tracer() {
         let _turn = TestGpuTurn::take();
         let Ok(mut gpu) = Gpu::new() else {
             eprintln!("skipping: no GPU adapter");
             return;
         };
-        let settings = TraceSettings { bounces: 2 };
-        let cam = session.camera;
-        let mut render = |s: &mut Session| {
-            let background = texturecraft_render::DEFAULT_BACKGROUND;
-            let (_, _, cpu) = path_trace(s, [32, 24], cam, 32, &settings, background).unwrap();
-            let (_, _, device) = gpu.path_trace(s, [32, 24], cam, 32, &settings, background).unwrap();
-            [cpu, device]
-        };
-        let combined = render(&mut session);
-        execute(&mut session, "textureSet.settings", &json!({"normalMixing":"replace"})).unwrap();
-        let replaced = render(&mut session);
-        for (first, second) in combined.iter().zip(&replaced) {
-            assert!(first.iter().zip(second).filter(|(a, b)| a.abs_diff(**b) > 10).count() > 32);
+        if !GpuTracer::supported(&gpu.h.device) {
+            eprintln!("skipping: GPU tracing unsupported");
+            return;
         }
-        execute(&mut session, "edit.undo", &json!({})).unwrap();
-        assert_eq!(render(&mut session), combined);
+        let settings = TraceSettings { bounces: 2 };
+        compare_baked_normal(|s| gpu.path_trace(s, [32, 24], s.camera, 32, &settings, texturecraft_render::DEFAULT_BACKGROUND).unwrap().2);
     }
 
     #[test]
