@@ -172,6 +172,9 @@ pub fn enabled(app: &TextureCraftApp, id: &str) -> bool {
     if id.starts_with("ui.manipulator.") {
         return crate::frame_gizmo::warp_toolbar::WarpTarget::of(app).is_some();
     }
+    if id == "layer.instantiateAll" && app.session.set_count() < 2 {
+        return false;
+    }
     if id == "ui.soloTextureSet" {
         return app.session.project_open && app.session.doc.project.texture_sets.len() > 1;
     }
@@ -255,6 +258,11 @@ pub fn invoke(app: &mut TextureCraftApp, ctx: &egui::Context, id: &str) {
     match id {
         "ui.recent.clear" => app.ui.recent.clear(),
         "ui.newProject" => crate::new_project_advanced::open(app),
+        "layer.instantiateAll" => {
+            if let Some(layer) = app.session.selected_layer() {
+                crate::instance_targets::open(app, layer);
+            }
+        }
         "ui.export" => app.ui.windows.export = true,
 
         // The mesh export options come first; their Export leads to the file choice
@@ -645,6 +653,10 @@ pub fn shortcuts(app: &mut TextureCraftApp, ctx: &egui::Context) {
         let export_input_active = app.ui.windows.export && (export.field_had_keyboard || export.pending_drop.is_some() || export.renaming.is_some());
         if confirming_reset {
             // Its keys were handled before the shortcuts ran
+        } else if app.ui.windows.instance_targets.is_some() && on_top(crate::instance_targets::DIALOG_ID) && escape_is_free {
+            if input.consume_key(Modifiers::NONE, Key::Escape) {
+                app.ui.windows.instance_targets = None;
+            }
         } else if escape_is_free && export.ask.is_some() && on_top(crate::export_templates::ASK_DIALOG_ID) && input.consume_key(Modifiers::NONE, Key::Escape) {
             // The Output templates question: Escape answers it with the safe choice
             app.ui.export.ask = None;

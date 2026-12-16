@@ -93,6 +93,7 @@ pub mod id_color_pick;
 mod import_resources;
 mod inactive_set_hint;
 mod instance_properties;
+mod instance_targets;
 pub mod keymap;
 pub mod layer_panel;
 pub mod layer_pick_list;
