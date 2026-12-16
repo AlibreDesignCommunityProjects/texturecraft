@@ -697,26 +697,26 @@ pub fn shortcuts(app: &mut TextureCraftApp, ctx: &egui::Context) {
     crate::texture_set_list::take_keys(ctx, set_list_keys.0, set_list_keys.1);
 
     for id in &commands_to_invoke {
-        if id == "viewport.frame" {
-            frame_under_pointer(app, ctx);
-        } else {
-            run_shortcut(app, ctx, id);
-        }
+        run_local_shortcut(app, ctx, id);
     }
 }
 
 /// Local shortcuts frame the canvas under the pointer. The menu and keys from floating panels frame both
-fn frame_under_pointer(app: &mut TextureCraftApp, ctx: &egui::Context) {
+fn run_local_shortcut(app: &mut TextureCraftApp, ctx: &egui::Context, id: &str) {
+    if id != "viewport.frame" {
+        return run_shortcut(app, ctx, id);
+    }
+
     let over = |id| ctx.read_response(id).is_some_and(|view| view.enabled() && view.contains_pointer());
     if over(crate::viewport::view_2d_id()) {
-        if enabled(app, "viewport.frame") {
+        if enabled(app, id) {
             app.uv_view_reset = true;
         }
     } else {
         // The command frames the camera and also requests a UV reset. Keep only earlier UV requests over 3D
         let camera_only = over(crate::viewport::view_3d_id());
         let pending = app.uv_view_reset;
-        invoke(app, ctx, "viewport.frame");
+        invoke(app, ctx, id);
         if camera_only {
             app.uv_view_reset = pending;
         }
@@ -726,7 +726,7 @@ fn frame_under_pointer(app: &mut TextureCraftApp, ctx: &egui::Context) {
 /// A viewport click that ended a text edit should run without dispatching any keys typed into the field
 pub(crate) fn after_edit(app: &mut TextureCraftApp, ctx: &egui::Context) {
     for id in app.bindings.take_editing_clicks() {
-        run_shortcut(app, ctx, id);
+        run_local_shortcut(app, ctx, id);
         ctx.request_repaint();
     }
 }
