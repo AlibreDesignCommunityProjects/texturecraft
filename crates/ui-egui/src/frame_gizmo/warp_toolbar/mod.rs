@@ -231,6 +231,68 @@ mod tests {
     }
 
     #[test]
+    fn quick_mask_paints_instead_of_placing_a_planar_frame() {
+        let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (mut h, layer) = fill_app("planar");
+        h.state_mut().session.tool.tool = texturecraft_engine::Tool::Paint;
+        click_label(&mut h, "Place on surface");
+        h.key_press(egui::Key::U);
+        h.run_steps(2);
+        assert!(h.state().session.quick_mask.editing);
+        let start = gizmo(&h).center;
+        let end = start + vec2(30.0, 0.0);
+        let before = projection(&h, layer);
+        let mask = h.state().session.quick_mask.revision;
+
+        drag(&mut h, start, end, Modifiers::NONE);
+
+        assert_ne!(h.state().session.quick_mask.revision, mask);
+        assert_eq!(projection(&h, layer), before);
+        h.key_press(egui::Key::U);
+        h.run_steps(2);
+        drag(&mut h, start, end, Modifiers::NONE);
+        assert_ne!(projection(&h, layer), before);
+    }
+
+    #[test]
+    fn changing_transform_mode_or_space_ends_the_current_projection_drag() {
+        use crate::frame_gizmo::tests::{fill_app_with, press_and_move, show_handles};
+        use crate::projection_gizmo::ShownGizmo;
+        use crate::round_gizmo::RoundGizmo;
+
+        let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        for kind in ["spherical", "planar"] {
+            for key in [egui::Key::W, egui::Key::T] {
+                let (mut h, layer) = if kind == "planar" { fill_app_with(json!({"projection": kind, "scale": 3})) } else { fill_app(kind) };
+                show_handles(&mut h, GizmoMode::Scale);
+                let (center, handle) = if let Some(round) = RoundGizmo::of(h.state(), h.state().viewport_rect) {
+                    (round.center, round.sizes[0].at)
+                } else {
+                    let frame = gizmo(&h);
+                    (frame.center, frame.corners[0])
+                };
+                let steps = h.state().session.history_labels().len();
+                let held = center.lerp(handle, 0.8);
+                press_and_move(&mut h, handle, held, Modifiers::NONE);
+                assert!(ShownGizmo::dragging(&h.ctx));
+                let resized = projection(&h, layer);
+
+                h.key_press(key);
+                h.run_steps(2);
+                assert!(!ShownGizmo::dragging(&h.ctx), "{kind} after {key:?}");
+                let end = center.lerp(handle, 0.6);
+                h.event(egui::Event::PointerMoved(end));
+                h.run_steps(1);
+                h.event(egui::Event::PointerButton { pos: end, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+                h.run_steps(2);
+
+                assert_eq!(projection(&h, layer), resized, "{kind} after {key:?}");
+                assert_eq!(h.state().session.history_labels().len(), steps + 1);
+            }
+        }
+    }
+
+    #[test]
     fn each_mode_offers_only_its_handles() {
         let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let (mut harness, _) = fill_app("warp");

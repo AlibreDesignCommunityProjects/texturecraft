@@ -359,7 +359,11 @@ impl Gizmo for RoundGizmo {
     }
 
     fn same_projection(&self, other: &RoundGizmo) -> bool {
-        self.target == other.target && self.command == other.command && self.shape == other.shape
+        self.target == other.target
+            && self.command == other.command
+            && self.shape == other.shape
+            && self.mode() == other.mode()
+            && self.tools.space == other.tools.space
     }
 
     fn edit(&self, app: &TextureCraftApp, rect: Rect, grab: RoundGrab, from: Pos2, to: Pos2) -> Option<(&'static str, Value)> {

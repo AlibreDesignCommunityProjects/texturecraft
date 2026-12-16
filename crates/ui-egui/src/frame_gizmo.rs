@@ -39,6 +39,8 @@ pub(crate) struct FrameGizmo {
     pub ring: Option<[Pos2; TURN_RING_POINTS]>,
     /// The frame's tool bar settings: which handles show, their size and snapping, and the space the arrows move in
     pub tools: WarpToolbarSettings,
+    /// Quick Mask painting takes priority over planar placement across the whole viewport
+    allow_place: bool,
     /// In the world: the frame's centre, and its across, up and out directions
     origin: Vec3,
     axes: [Vec3; 3],
@@ -107,6 +109,7 @@ impl FrameGizmo {
         let center = project(app, rect, origin)?;
 
         let tools = if warp.is_some() { app.ui.warp_toolbar } else { app.ui.projection_toolbar };
+        let allow_place = warp.is_some() || !app.session.quick_mask.editing;
         let manipulator_scale = tools.gizmo_scale();
         let show_move = tools.mode == GizmoMode::Move;
         let show_ring = tools.mode == GizmoMode::Rotate;
@@ -134,7 +137,7 @@ impl FrameGizmo {
         let ring =
             if show_ring && ring_open(app, rect, center, out, ring_radius) { turn_ring(app, rect, center, origin, across, up, ring_radius) } else { None };
 
-        Some(FrameGizmo { layer, effect, decal, warp, corners, sides, center, arrows, ring, tools, origin, axes, steps, move_axes, move_steps })
+        Some(FrameGizmo { layer, effect, decal, warp, corners, sides, center, arrows, ring, tools, allow_place, origin, axes, steps, move_axes, move_steps })
     }
 
     /// The frame's offset after sliding it across its plane by screen movement `delta` (None when the frame is edge-on)
@@ -150,7 +153,7 @@ impl FrameGizmo {
 
     /// Whether the tool bar's mode offers `grab`
     fn offers(&self, grab: FrameGrab) -> bool {
-        grab.offered_in(self.tools.mode)
+        grab.offered_in(self.tools.mode) && (grab != FrameGrab::Place || self.allow_place)
     }
 
     /// Where screen point `p` meets the frame's plane, across and up in frame sizes from its centre
@@ -333,7 +336,14 @@ impl Gizmo for FrameGizmo {
     }
 
     fn same_projection(&self, other: &FrameGizmo) -> bool {
-        self.layer == other.layer && self.effect == other.effect && self.warp.is_some() == other.warp.is_some()
+        if self.layer != other.layer || self.effect != other.effect || self.warp.is_some() != other.warp.is_some() {
+            return false;
+        }
+
+        self.warp.is_some()
+            || (self.tools.mode == other.tools.mode
+                && self.tools.space == other.tools.space
+                && self.offers(FrameGrab::Place) == other.offers(FrameGrab::Place))
     }
 
     /// The command and params a drag of `grab` from `from` to `to` runs
