@@ -43,7 +43,8 @@ mod tests {
     use super::*;
     use serde_json::json;
     use texturecraft_engine::{
-        core::{Channel, LayerId},
+        compose::EffectHistogram,
+        core::{Channel, EffectKind, LayerId},
         execute,
         geom::primitives,
     };
@@ -81,7 +82,7 @@ mod tests {
         histograms.job = Some(HistogramJob::new(Arc::new(AtomicBool::new(false)), result, schedule));
         send.send(Err("transient histogram error".into())).unwrap();
         histograms.collect();
-        histograms.request_auto(&session, request, LevelsDisplay::Luminance);
+        histograms.request_auto(&session, request, LevelsDisplay::Luminance, (0.0, 1.0));
         let previous_revision = session.revision;
         execute(&mut session, "layer.add.fill", &json!({})).unwrap();
         assert_ne!(session.revision, previous_revision);
@@ -93,12 +94,73 @@ mod tests {
             std::thread::yield_now();
         }
 
-        assert!(histograms.take_auto(LevelsDisplay::Luminance));
+        assert!(histograms.take_auto(LevelsDisplay::Luminance, (0.0, 1.0)));
         assert!(clipped_frame(&mut histograms, &session));
-        assert!(!histograms.take_auto(LevelsDisplay::Luminance));
+        assert!(!histograms.take_auto(LevelsDisplay::Luminance, (0.0, 1.0)));
         execute(&mut session, "effect.set", &json!({"effect":levels,"visible":false})).unwrap();
 
         assert!(!clipped_frame(&mut histograms, &session));
+    }
+
+    #[test]
+    fn pending_auto_only_applies_to_unchanged_destination_bounds() {
+        let cases = [
+            (LevelsDisplay::Colors, json!({"inHigh": 0.75}), false),
+            (LevelsDisplay::Red, json!({"rgb": {"red": {"inHigh": 0.75}}}), false),
+            (LevelsDisplay::Red, json!({"rgb": {"blue": {"outLow": 0.3}}}), true),
+            (LevelsDisplay::Colors, json!({"inHigh": 1.0}), true),
+        ];
+
+        for (display, mut edit, should_apply) in cases {
+            let mut session = Session::new_project("Levels", primitives::plane(1.0, 1), "builtin:plane", None, 128).unwrap();
+            execute(&mut session, "layer.add.fill", &json!({})).unwrap();
+            let effect = execute(&mut session, "effect.add.levels", &json!({"target": "content"})).unwrap()["effect"].as_u64().unwrap();
+            execute(&mut session, "effect.set", &json!({"effect": effect, "rgb": {"red": {"outLow": 0.2}}})).unwrap();
+            let effect = LayerId(effect);
+            let request = match display.component() {
+                Some(_) => HistogramRequest::Levels(effect, Channel::BaseColor),
+                None => HistogramRequest::CombinedLevels(effect, Channel::BaseColor),
+            };
+            let input_range = |session: &Session| {
+                let EffectKind::Levels(levels) = &session.doc.project.effect(effect).unwrap().1.kind else {
+                    panic!("expected a Levels effect");
+                };
+                let curve = display.component().map_or_else(|| levels.combined(), |component| levels.rgb[component]);
+                (curve.in_low, curve.in_high)
+            };
+
+            // Hold the result until the control command edits the live effect
+            let mut histograms = Histograms::default();
+            histograms.checked = Some(HistogramStamp::new(&session, request));
+            histograms.input = request.snapshot(&session).map(|(input, _)| input);
+            let (send, result) = mpsc::channel();
+            #[cfg(not(target_arch = "wasm32"))]
+            let schedule = ();
+            #[cfg(target_arch = "wasm32")]
+            let schedule = schedule_count(|| {}).unwrap();
+            histograms.job = Some(HistogramJob::new(Arc::new(AtomicBool::new(false)), result, schedule));
+            histograms.request_auto(&session, request, display, input_range(&session));
+
+            edit["effect"] = json!(effect.0);
+            let revision = session.revision;
+            execute(&mut session, "effect.set", &edit).unwrap();
+            assert_ne!(session.revision, revision);
+            let (_, snapshot) = request.snapshot_if_changed(&session, histograms.input.as_ref()).unwrap();
+            assert!(snapshot.is_none(), "these edits do not change the sampled input");
+            let mut histogram = EffectHistogram::new(HISTOGRAM_BUCKETS, true);
+            histogram.add_color([0.25, 0.4, 0.6]);
+            send.send(Ok(Some(PanelHistogram::Levels(histogram.clone())))).unwrap();
+
+            let mut output = egui::Context::default().run_ui(Default::default(), |ui| {
+                ui.set_clip_rect(egui::Rect::NOTHING);
+                assert!(matches!(histograms.show(&session, ui, request), Some(PanelHistogram::Levels(counts)) if counts == &histogram));
+            });
+            output.textures_delta.clear();
+
+            let current_range = input_range(&session);
+            assert_eq!(histograms.take_auto(display, current_range), should_apply, "{display:?}: {edit}");
+            assert!(!histograms.take_auto(display, current_range), "a pending Auto can apply only once");
+        }
     }
 
     #[test]
@@ -109,7 +171,7 @@ mod tests {
         let levels = execute(&mut session, "effect.add.levels", &json!({"target":"mask"})).unwrap()["effect"].as_u64().unwrap();
         let request = HistogramRequest::Levels(LayerId(levels), Channel::BaseColor);
         let mut histograms = Histograms::default();
-        histograms.request_auto(&session, request, LevelsDisplay::Luminance);
+        histograms.request_auto(&session, request, LevelsDisplay::Luminance, (0.0, 1.0));
         execute(&mut session, "mask.invertBackground", &json!({})).unwrap();
 
         let context = egui::Context::default();
@@ -120,6 +182,6 @@ mod tests {
         output.textures_delta.clear();
 
         assert!(histograms.job.is_none(), "the changed input needs a fresh Auto request");
-        assert!(!histograms.take_auto(LevelsDisplay::Luminance));
+        assert!(!histograms.take_auto(LevelsDisplay::Luminance, (0.0, 1.0)));
     }
 }

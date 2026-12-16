@@ -117,7 +117,9 @@ pub(crate) fn levels_properties(app: &mut TextureCraftApp, ui: &mut Ui, layer: &
             app.histograms.cancel_auto();
         }
 
-        let apply_auto = app.histograms.take_auto(display);
+        let current_curve = curve_for(display);
+        let input_range = (current_curve.in_low, current_curve.in_high);
+        let apply_auto = app.histograms.take_auto(display, input_range);
         let mut clamp = levels.clamp;
         let (reset, auto, invert) = (tr("Reset"), tr("Auto"), tr("Invert"));
         let buttons = [(reset, edited != LevelsCurve::default()), (auto, auto_range.is_some() || counts_pending), (invert, true)];
@@ -135,7 +137,7 @@ pub(crate) fn levels_properties(app: &mut TextureCraftApp, ui: &mut Ui, layer: &
         let auto_range = auto_range.filter(|_| !input_changed);
         match (action, auto_range) {
             (Some(AUTO_ACTION), None) if counts_pending || input_changed => {
-                app.histograms.request_auto(&app.session, request, display);
+                app.histograms.request_auto(&app.session, request, display, input_range);
                 sheet.ui.ctx().request_repaint();
             }
             (Some(RESET_ACTION), _) => edited = LevelsCurve::default(),

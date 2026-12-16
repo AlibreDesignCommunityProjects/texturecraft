@@ -7,7 +7,8 @@ use super::{
 pub(crate) struct Histograms {
     pub(crate) shown: bool,
     pub(super) checked: Option<HistogramStamp>,
-    auto: Option<(HistogramStamp, LevelsDisplay)>,
+    // Auto writes the selected curve only while its destination input bounds are unchanged
+    auto: Option<(HistogramStamp, LevelsDisplay, (f32, f32))>,
     visibility: Option<(HistogramStamp, bool)>,
     pub(super) input: Option<HistogramInput>,
     next: Option<OverviewSnapshot>,
@@ -38,7 +39,7 @@ impl Histograms {
         }
     }
 
-    pub(crate) fn request_auto(&mut self, session: &Session, request: HistogramRequest, display: LevelsDisplay) {
+    pub(crate) fn request_auto(&mut self, session: &Session, request: HistogramRequest, display: LevelsDisplay, input_range: (f32, f32)) {
         if self.job.is_none() && self.next.is_none() && self.counts.is_none() {
             // An explicit retry may start a fresh snapshot after a failed count or worker launch
             self.checked = None;
@@ -46,7 +47,7 @@ impl Histograms {
 
         let stamp = HistogramStamp::new(session, request);
         self.refresh_input(session, stamp);
-        self.auto = self.input.as_ref().map(|_| (stamp, display));
+        self.auto = self.input.as_ref().map(|_| (stamp, display, input_range));
         self.shown = true;
     }
 
@@ -88,8 +89,8 @@ impl Histograms {
         visible
     }
 
-    pub(crate) fn take_auto(&mut self, display: LevelsDisplay) -> bool {
-        if self.auto.is_some_and(|(_, wanted)| wanted != display) {
+    pub(crate) fn take_auto(&mut self, display: LevelsDisplay, input_range: (f32, f32)) -> bool {
+        if self.auto.is_some_and(|(_, wanted_display, wanted_range)| wanted_display != display || wanted_range != input_range) {
             self.auto = None;
         }
         self.counts.is_some() && self.auto.take().is_some()
@@ -130,7 +131,7 @@ impl Histograms {
         }
 
         // A revision alone does not identify changed histogram input
-        if self.auto.is_some_and(|(wanted, _)| !wanted.same_target(stamp)) {
+        if self.auto.is_some_and(|(wanted, _, _)| !wanted.same_target(stamp)) {
             self.auto = None;
         }
 
