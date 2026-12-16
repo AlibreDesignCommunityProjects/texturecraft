@@ -51,6 +51,26 @@ fn a_uv_view_click_outside_the_displayed_triangle_does_not_fill_it() {
 }
 
 #[test]
+fn a_uv_view_click_near_a_shared_edge_fills_the_triangle_under_the_pointer() {
+    // A generated quad in tile 1001 and a separate triangle in tile 1002
+    let uvs = [[0.0, 0.0], [1.0, 0.0], [0.0, 0.9], [1.0, 0.9], [1.6, 0.6], [1.9, 0.6], [1.6, 0.9]].map(Vec2::from_array);
+    let positions = uvs.iter().map(|uv| uv.extend(0.0)).collect();
+    let mesh = Mesh::from_parts(positions, None, uvs.to_vec(), vec![0, 1, 2, 1, 3, 2, 4, 5, 6], "Default").unwrap();
+    let mut session = Session::new_project("Shared edge", mesh, "builtin:test", None, 256).unwrap();
+    execute(&mut session, "textureSet.tile.resolution", &json!({"tile": 1001, "resolution": 128})).unwrap();
+    session.tool.fill_mode = FillMode::Triangle;
+    let layer = session.selected_layer().unwrap();
+
+    // The pointer falls just above the diagonal and the texel center falls just below it
+    let filled = session.polygon_fill_view_uv(Vec2::new(0.125, 0.6748)).expect("the shared edge is selectable");
+
+    let image = session.doc.pixels.layer(layer, Channel::BaseColor).unwrap();
+    assert_eq!(filled, 1);
+    assert!(image.get(32, 32)[3] > 0, "the triangle under the pointer is painted");
+    assert_eq!(image.get(96, 96)[3], 0, "the neighboring triangle stays unpainted");
+}
+
+#[test]
 fn changing_layers_during_a_box_drag_preserves_the_first_fill() {
     let mut session = Session::new_project("t", primitives::plane(2.0, 4), "test", None, 128).unwrap();
     let first = session.selected_layer().unwrap();

@@ -48,13 +48,23 @@ impl Session {
 
             // Keep the texel's existing owner when it is also under the pointer in the view
             hit.filter(|&triangle| view_weights(triangle as usize).is_some()).or_else(|| {
+                let packed_corners = |triangle| {
+                    let [a, b, c] = self.mesh.tri(triangle)?;
+                    let uvs = &self.mesh.uvs;
+                    Some([*uvs.get(a)?, *uvs.get(b)?, *uvs.get(c)?])
+                };
+
                 // Crossing triangles can use another tile's transform at this point
                 self.mesh.triangles_of(set.material).find_map(|triangle| {
                     let [wa, wb, wc] = view_weights(triangle)?;
-                    let [a, b, c] = self.mesh.tri(triangle)?;
-                    let uvs = &self.mesh.uvs;
-                    let packed_uv = wa * *uvs.get(a)? + wb * *uvs.get(b)? + wc * *uvs.get(c)?;
-                    triangle_at_uv(&cache.gbuf, packed_uv).filter(|&owner| owner as usize == triangle)
+                    let corners = packed_corners(triangle)?;
+                    let [a, b, c] = corners;
+                    let packed_uv = wa * a + wb * b + wc * c;
+                    let owner = triangle_at_uv(&cache.gbuf, packed_uv)? as usize;
+
+                    // The sample center may fall across an edge from the pointer
+                    let selectable = owner == triangle || packed_corners(owner).is_some_and(|other| adjacent_uv_triangles(corners, other));
+                    selectable.then_some(triangle as u32)
                 })
             })
         } else {
@@ -342,6 +352,21 @@ fn uv_weights([a, b, c]: [Vec2; 3], point: Vec2) -> Option<[f32; 3]> {
     let wc = ab.perp_dot(ap) / area;
     let weights = [1.0 - wb - wc, wb, wc];
     weights.iter().all(|&weight| weight >= 0.0).then_some(weights)
+}
+
+fn adjacent_uv_triangles([a, b, c]: [Vec2; 3], other: [Vec2; 3]) -> bool {
+    for (start, end, corner) in [(a, b, c), (b, c, a), (c, a, b)] {
+        if other.contains(&start)
+            && other.contains(&end)
+            && let Some(other_corner) = other.into_iter().find(|&point| point != start && point != end)
+        {
+            // The interiors must lie on opposite sides of the shared edge
+            let edge = end - start;
+            return edge.perp_dot(corner - start) * edge.perp_dot(other_corner - start) < 0.0;
+        }
+    }
+
+    false
 }
 
 /// Triangles `depth` (rendered for a `viewport` pixel view) shows in the viewport pixels from `low` to `high`, both edges included

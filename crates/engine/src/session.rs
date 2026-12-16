@@ -1214,26 +1214,35 @@ impl Session {
             }
         }
 
-        if changed.contains(&self.ts())
-            && let (Some(old), Some(new)) = (before.texture_sets.get(self.ts()), self.doc.project.texture_sets.get(self.ts()))
-            && old.uv_tiles == new.uv_tiles
+        let active_set = self.ts();
+        if let Some((_, next_cache)) = rebuilt.iter().find(|(index, _)| *index == active_set)
+            && let Some(installed_cache) = self.caches.get(active_set)
+            && let (Some(old_set), Some(new_set)) = (before.texture_sets.get(active_set), self.doc.project.texture_sets.get(active_set))
+            && old_set.uv_tiles == new_set.uv_tiles
         {
-            let (old, new) = (old.block_scales(), new.block_scales());
-            let remap = |uv| new.atlas_uv(old.view_uv(uv, uv));
-            if self.tool.path.uv {
-                for point in &mut self.tool.path.points {
-                    let [x, y] = remap([point.x, point.y]);
-                    point.x = x;
-                    point.y = y;
+            let old = &installed_cache.composite.block_scales;
+            let new = &next_cache.composite.block_scales;
+
+            // A rejected layout may be in the previous document while the tools still use the installed cache's layout
+            if old.layout().2 != new.layout().2 {
+                let remap = |uv| new.atlas_uv(old.view_uv(uv, uv));
+                if self.tool.path.uv {
+                    for point in &mut self.tool.path.points {
+                        let [x, y] = remap([point.x, point.y]);
+                        point.x = x;
+                        point.y = y;
+                    }
                 }
-            }
-            if let Some(source) = &mut self.tool.clone_source {
-                let next = remap(source.uv);
-                if let Some(offset) = &mut source.offset {
-                    let target = remap([source.uv[0] - offset[0], source.uv[1] - offset[1]]);
-                    *offset = [next[0] - target[0], next[1] - target[1]];
+
+                if let Some(source) = &mut self.tool.clone_source {
+                    let next = remap(source.uv);
+                    if let Some(offset) = &mut source.offset {
+                        let target = remap([source.uv[0] - offset[0], source.uv[1] - offset[1]]);
+                        *offset = [next[0] - target[0], next[1] - target[1]];
+                    }
+
+                    source.uv = next;
                 }
-                source.uv = next;
             }
         }
 
@@ -2128,6 +2137,7 @@ mod failing_caches {
     thread_local! {
         /// Builds left before every further build fails (None: none fails)
         static BUILDS_LEFT: Cell<Option<usize>> = const { Cell::new(None) };
+        static FAIL_NEXT_BUILD: Cell<bool> = const { Cell::new(false) };
     }
 
     /// Let `builds` more set caches build on this thread, then fail every one after them
@@ -2135,7 +2145,15 @@ mod failing_caches {
         BUILDS_LEFT.set(Some(builds));
     }
 
+    pub(super) fn fail_next() {
+        FAIL_NEXT_BUILD.set(true);
+    }
+
     pub(super) fn fails_now() -> bool {
+        if FAIL_NEXT_BUILD.take() {
+            return true;
+        }
+
         match BUILDS_LEFT.get() {
             Some(0) => true,
             Some(left) => {
@@ -2150,6 +2168,41 @@ mod failing_caches {
 #[cfg(test)]
 mod uv_layout_tests {
     use super::*;
+    use serde_json::json;
+    use texturecraft_geom::glam::Vec3;
+
+    #[test]
+    fn a_failed_tile_resize_leaves_tool_coordinates_in_the_restored_layout() {
+        // Stretch a generated plane's UVs across two tiles
+        let mut mesh = texturecraft_geom::primitives::plane(1.0, 2);
+        for uv in &mut mesh.uvs {
+            uv.x *= 2.0;
+        }
+
+        let mut session = Session::new_project("Two tiles", mesh, "builtin:test", None, 256).unwrap();
+        let path_point = Vec3::new(0.75, 0.5, 0.0);
+        let clone_source = CloneSource { uv: [0.75, 0.5], offset: Some([0.5, 0.25]) };
+        session.tool.path.push(path_point, true);
+        session.tool.clone_source = Some(clone_source);
+        let resize = json!({"tile": 1002, "resolution": 128});
+
+        failing_caches::fail_next();
+        let error = crate::execute(&mut session, "textureSet.tile.resolution", &resize).unwrap_err();
+
+        assert!(error.to_string().contains("Not enough memory (injected)"));
+        assert_eq!(session.doc.project.texture_sets[0].tile_resolution(1002), 256);
+        assert_eq!(
+            (session.tool.path.points[0], session.tool.clone_source),
+            (path_point, Some(clone_source)),
+            "the failed resize must preserve both tool coordinates and the clone offset"
+        );
+        assert!(!session.can_undo(), "the failed resize did not add an undo step");
+
+        crate::execute(&mut session, "textureSet.tile.resolution", &resize).unwrap();
+
+        assert_eq!(session.tool.path.points[0], Vec3::new(0.625, 0.25, 0.0));
+        assert_eq!(session.tool.clone_source, Some(CloneSource { uv: [0.625, 0.25], offset: Some([0.375, 0.0]) }));
+    }
 
     #[test]
     fn failed_history_resize_preserves_saved_state_and_can_retry() {
