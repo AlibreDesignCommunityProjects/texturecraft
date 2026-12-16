@@ -28,7 +28,15 @@ use texturecraft_geom::glam::{Vec2, Vec3};
 use texturecraft_geom::{Bvh, Mesh, OrbitCamera};
 
 mod denoise_guide;
+#[cfg(test)]
+pub(crate) mod post_effect_tests;
+pub(crate) mod trace_effects;
+mod trace_image;
+mod trace_pixel;
 use denoise_guide::DenoiseGuide;
+pub use trace_effects::TraceEffects;
+pub use trace_image::TraceImage;
+use trace_pixel::TracePixel;
 
 use crate::ibl::EnvImage;
 
@@ -289,6 +297,7 @@ pub struct TraceDisplay {
     pub denoise: bool,
     /// The plain background behind the mesh at the top and at the bottom of the view (linear RGB).
     pub background: [[f32; 3]; 2],
+    pub effects: TraceEffects,
 }
 
 impl TraceDisplay {
@@ -300,6 +309,7 @@ impl TraceDisplay {
             env_opacity: d.env_opacity,
             denoise: false,
             background: crate::DEFAULT_BACKGROUND,
+            effects: TraceEffects::from_display(d),
         }
     }
 }
@@ -427,32 +437,28 @@ impl Tracer {
 
     /// Resolve the frame, reporting allocation failures from the denoiser and the output image.
     pub fn try_rgba8(&self, d: &TraceDisplay) -> Result<Vec<u8>, std::collections::TryReserveError> {
-        let n = self.samples.max(1) as f32;
-        let (w, h) = (self.width as f32, self.height as f32);
         let denoised = if d.denoise { self.denoise()? } else { Vec::new() };
-        let mut out = Vec::new();
-        out.try_reserve_exact(self.acc.len() * 4)?;
-        out.resize(self.acc.len() * 4, 0);
+        trace_effects::encode([self.width, self.height], d, |i| self.trace_pixel(i, d, &denoised))
+    }
 
-        out.par_chunks_mut(4).zip(self.acc.par_iter()).enumerate().for_each(|(i, (o, px))| {
-            let uv = Vec2::new(((i % self.width as usize) as f32 + 0.5) / w, ((i / self.width as usize) as f32 + 0.5) / h);
-            let a = px.hits / n;
-            let misses = n - px.hits;
-            let back = if misses > 0.0 { backdrop(uv, d).lerp(tonemap(px.env / misses, d), d.env_opacity.clamp(0.0, 1.0)) } else { backdrop(uv, d) };
-            let mean = denoised.get(i).copied().unwrap_or(px.hit / px.hits.max(1.0));
-            let scene = if px.hits > 0.0 { tonemap(mean, d) } else { Vec3::ZERO };
-            let c = back.lerp(scene, a);
-            for (k, v) in c.to_array().into_iter().enumerate() {
-                if let Some(o) = o.get_mut(k) {
-                    *o = (texturecraft_texel::linear_to_srgb(v.clamp(0.0, 1.0)) * 255.0 + 0.5) as u8;
-                }
-            }
-            if let Some(o) = o.get_mut(3) {
-                *o = 255;
-            }
-        });
+    /// Keep just the post-processing inputs, so a finished render can release its trace data.
+    pub fn try_freeze_display(&self, d: &TraceDisplay) -> Result<TraceImage, std::collections::TryReserveError> {
+        let denoised = if d.denoise { self.denoise()? } else { Vec::new() };
+        let mut pixels = Vec::new();
+        pixels.try_reserve_exact(self.acc.len())?;
+        (0..self.acc.len()).into_par_iter().map(|i| self.trace_pixel(i, d, &denoised)).collect_into_vec(&mut pixels);
+        Ok(TraceImage { size: [self.width, self.height], samples: self.samples, pixels, display: *d })
+    }
 
-        Ok(out)
+    fn trace_pixel(&self, i: usize, d: &TraceDisplay, denoised: &[Vec3]) -> TracePixel {
+        let px = &self.acc[i];
+        let n = self.samples.max(1) as f32;
+        let uv = Vec2::new(((i % self.width as usize) as f32 + 0.5) / self.width as f32, ((i / self.width as usize) as f32 + 0.5) / self.height as f32);
+        let misses = n - px.hits;
+        let back = backdrop(uv, d);
+        let backdrop = if misses > 0.0 { back.lerp(tonemap(px.env / misses, d), d.env_opacity.clamp(0.0, 1.0)) } else { back };
+        let scene = if px.hits > 0.0 { denoised.get(i).copied().unwrap_or(px.hit / px.hits.max(1.0)) } else { Vec3::ZERO };
+        TracePixel { scene, coverage: px.hits / n, backdrop }
     }
 }
 
@@ -1209,7 +1215,8 @@ mod tests {
             tr.pass(&s, &camera(), &TraceSettings::default());
         }
         assert_eq!(tr.samples, 8);
-        let d = TraceDisplay { exposure: 1.0, aces: true, env_opacity: 0.0, denoise: false, background: crate::DEFAULT_BACKGROUND };
+        let d =
+            TraceDisplay { exposure: 1.0, aces: true, env_opacity: 0.0, denoise: false, background: crate::DEFAULT_BACKGROUND, effects: Default::default() };
         let img = tr.rgba8(&d);
         assert_eq!(img.len(), 48 * 32 * 4);
         let px = |x: usize, y: usize| &img[(y * 48 + x) * 4..(y * 48 + x) * 4 + 3];
@@ -1231,7 +1238,14 @@ mod tests {
             cam.set_angles(yaw, 0.0);
             let mut tr = Tracer::new(24, 12);
             tr.pass(&s, &cam, &TraceSettings::default());
-            tr.rgba8(&TraceDisplay { exposure: 1.0, aces: true, env_opacity: 1.0, denoise: false, background: crate::DEFAULT_BACKGROUND })
+            tr.rgba8(&TraceDisplay {
+                exposure: 1.0,
+                aces: true,
+                env_opacity: 1.0,
+                denoise: false,
+                background: crate::DEFAULT_BACKGROUND,
+                effects: Default::default(),
+            })
         };
         let difference = |a: &[u8], b: &[u8]| a.iter().zip(b).map(|(x, y)| x.abs_diff(*y) as f32).sum::<f32>() / a.len() as f32;
         let world = difference(&view(false, 0.0), &view(false, 1.8));
@@ -1246,7 +1260,14 @@ mod tests {
         let mut tr = Tracer::new(16, 8);
         tr.pass(&s, &camera(), &TraceSettings::default());
         let corner = |opacity: f32| {
-            tr.rgba8(&TraceDisplay { exposure: 1.0, aces: true, env_opacity: opacity, denoise: false, background: crate::DEFAULT_BACKGROUND })[0]
+            tr.rgba8(&TraceDisplay {
+                exposure: 1.0,
+                aces: true,
+                env_opacity: opacity,
+                denoise: false,
+                background: crate::DEFAULT_BACKGROUND,
+                effects: Default::default(),
+            })[0]
         };
         assert!(corner(1.0) > corner(0.0) + 40);
     }
@@ -1280,7 +1301,8 @@ mod tests {
     fn passes_split_into_row_slices_match_whole_passes() {
         let s = scene("Studio Soft");
         let (mut whole, mut sliced) = (Tracer::new(40, 30), Tracer::new(40, 30));
-        let d = TraceDisplay { exposure: 1.0, aces: true, env_opacity: 0.0, denoise: false, background: crate::DEFAULT_BACKGROUND };
+        let d =
+            TraceDisplay { exposure: 1.0, aces: true, env_opacity: 0.0, denoise: false, background: crate::DEFAULT_BACKGROUND, effects: Default::default() };
         for _ in 0..2 {
             whole.pass(&s, &camera(), &TraceSettings::default());
             let mut done = false;
@@ -1299,8 +1321,22 @@ mod tests {
         for _ in 0..4 {
             tr.pass(&s, &camera(), &TraceSettings::default());
         }
-        let raw = tr.rgba8(&TraceDisplay { exposure: 1.0, aces: true, env_opacity: 0.0, denoise: false, background: crate::DEFAULT_BACKGROUND });
-        let clean = tr.rgba8(&TraceDisplay { exposure: 1.0, aces: true, env_opacity: 0.0, denoise: true, background: crate::DEFAULT_BACKGROUND });
+        let raw = tr.rgba8(&TraceDisplay {
+            exposure: 1.0,
+            aces: true,
+            env_opacity: 0.0,
+            denoise: false,
+            background: crate::DEFAULT_BACKGROUND,
+            effects: Default::default(),
+        });
+        let clean = tr.rgba8(&TraceDisplay {
+            exposure: 1.0,
+            aces: true,
+            env_opacity: 0.0,
+            denoise: true,
+            background: crate::DEFAULT_BACKGROUND,
+            effects: Default::default(),
+        });
 
         // Neighbour differences inside the ball (rows 18..30, columns 26..38) drop; the mean stays
         let stats = |img: &[u8]| {

@@ -91,6 +91,54 @@ fn saving_a_cpu_frame_twice_preserves_its_pixels() {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn post_effect_edits_update_the_finished_cpu_render_and_saved_pixels() {
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let harness = egui_kittest::Harness::builder()
+        .with_context_setup(crate::framework::install_headless)
+        .build_eframe(|context| crate::TextureCraftApp::new(context, session()));
+    let context = harness.ctx.clone();
+    let mut app = harness.into_state();
+    app.ui.render.max_samples = 2;
+    app.ui.render.denoise = true;
+    let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(48.0, 32.0));
+    let frame = |app: &mut crate::TextureCraftApp| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let effects = super::display(app).effects;
+        loop {
+            context.run_ui(Default::default(), |ui| super::show_cpu(app, ui, rect)).drop_without_applying_deltas();
+            assert!(app.render.cpu_error.is_none(), "{:?}", app.render.cpu_error);
+            if app.render.samples == 2 && app.render.shown_effects == Some(effects) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "the requested CPU frame never arrived");
+            std::thread::yield_now();
+        }
+    };
+    frame(&mut app);
+    let job = app.render.job.as_ref().unwrap().latest.clone();
+    let elapsed = app.render.elapsed;
+    let baseline = app.render.shown.as_ref().unwrap().2.clone();
+
+    texturecraft_engine::execute(&mut app.session, "display.set", &serde_json::json!({"postEffects": true, "vignette": 1.0})).unwrap();
+    frame(&mut app);
+
+    assert!(Arc::ptr_eq(&job, &app.render.job.as_ref().unwrap().latest), "an effect edit preserves the job and its samples");
+    assert_eq!(app.render.elapsed, elapsed);
+    let shown = &app.render.shown.as_ref().unwrap().2;
+    assert!(shown[0] < baseline[0], "the completed render's corners get darker");
+    let png = app.render.encode_shown_png().unwrap();
+    assert_eq!(craft_image_codecs::decode(&png).unwrap().to_rgba8(), app.render.shown.as_ref().unwrap().2);
+
+    texturecraft_engine::execute(&mut app.session, "display.set", &serde_json::json!({"postEffects": false})).unwrap();
+    frame(&mut app);
+    assert_eq!(app.render.shown.as_ref().unwrap().2, baseline);
+}
+
 /// A cached environment identifies its source without retaining deleted pixels.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
@@ -190,6 +238,45 @@ fn draw_gpu(app: &mut crate::TextureCraftApp, context: &egui::Context, time: f64
     context.run_ui(egui::RawInput { time: Some(time), ..Default::default() }, |ui| {
         assert!(super::show_gpu(app, ui, egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(128.0, 96.0))));
     })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn post_effect_edits_update_the_finished_gpu_render_and_readback() {
+    let Some(mut app) = gpu_app() else { return };
+    let context = egui::Context::default();
+    let render = app.render_state.clone().unwrap();
+    let draw = |app: &mut crate::TextureCraftApp, time| {
+        let output = draw_gpu(app, &context, time);
+        let screen = super::ScreenDescriptor { size_in_pixels: [128, 96], pixels_per_point: output.pixels_per_point };
+        let jobs = context.tessellate(output.shapes, output.pixels_per_point);
+        let mut encoder = render.device.create_command_encoder(&Default::default());
+        let commands = render.renderer.write().update_buffers(&render.device, &render.queue, &mut encoder, &jobs, &screen);
+        render.queue.submit(commands.into_iter().chain([encoder.finish()]));
+    };
+    app.ui.render.max_samples = 1;
+    app.ui.render.denoise = true;
+    draw_gpu(&mut app, &context, 0.0).drop_without_applying_deltas();
+    draw(&mut app, MOTION_SETTLE_S + 0.1);
+    let view = app.render.gpu.as_ref().unwrap();
+    assert_eq!(view.status.lock().unwrap().samples, 1);
+    let (_, _, before) = super::Readback::blocking(&render.device, &render.queue, &view.out).unwrap();
+    let key = view.key.clone();
+    *view.read.lock().unwrap() = super::Read::Wanted;
+
+    texturecraft_engine::execute(&mut app.session, "display.set", &serde_json::json!({"postEffects": true, "vignette": 1.0})).unwrap();
+    draw(&mut app, MOTION_SETTLE_S + 0.2);
+
+    let view = app.render.gpu.as_ref().unwrap();
+    assert_eq!(view.key, key, "effect edits keep the accumulation");
+    assert_eq!(app.render.samples, 1, "there is no frame at zero samples");
+    let (_, _, shown) = super::Readback::blocking(&render.device, &render.queue, &view.out).unwrap();
+    assert!(shown[0] < before[0], "effect edits refresh the output texture after sampling ends");
+    let read = view.read.lock().unwrap();
+    let super::Read::Copied(readback) = &*read else { panic!("Save render did not copy the updated texture") };
+    readback.map();
+    render.device.poll(texturecraft_render::wgpu::PollType::Wait { submission_index: None, timeout: None }).unwrap();
+    assert_eq!(readback.take().flatten().unwrap().2, shown);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
