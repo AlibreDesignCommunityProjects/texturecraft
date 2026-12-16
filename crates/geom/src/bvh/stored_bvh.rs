@@ -62,6 +62,7 @@ impl Bvh {
         for _ in 0..node_count {
             nodes.push(node_from(read_array(input)?));
         }
+
         let mut order = Vec::with_capacity(triangle_count as usize);
         for _ in 0..triangle_count {
             order.push(u32::from_le_bytes(read_array(input)?));
@@ -75,10 +76,14 @@ impl Bvh {
             }
         }
 
+        // Release the permutation flags before allocating triangles and tree validation scratch
+        drop(seen);
+
         let position = |i: usize| mesh.positions.get(i).copied().unwrap_or(Vec3::ZERO);
         let tris: Vec<[Vec3; 3]> =
             order.iter().map(|&triangle| mesh.tri(triangle as usize).map_or([Vec3::ZERO; 3], |[a, b, c]| [position(a), position(b), position(c)])).collect();
         check_tree(&nodes, &tris)?;
+
         Ok(Bvh { nodes, tris, order })
     }
 }
@@ -126,6 +131,11 @@ fn check_tree(nodes: &[Node], tris: &[[Vec3; 3]]) -> io::Result<()> {
                 return Err(invalid("the stored leaves overlap"));
             }
         }
+    }
+
+    // GPU uploads include every stored node, even one the CPU traversal would skip
+    if reached.contains(&false) {
+        return Err(invalid("the stored tree contains unreachable nodes"));
     }
 
     if covered.contains(&false) {
@@ -208,18 +218,35 @@ mod tests {
         // Truncated, for another mesh, a moved vertex, the root's children pointing past the tree, a repeated triangle
         assert!(read(&bytes[..bytes.len() - 4], &mesh).is_err());
         assert!(read(&bytes, &primitives::sphere(1.0, 8, 4)).is_err());
+
         let mut moved = mesh.clone();
         moved.positions[0] += Vec3::splat(50.0);
         assert!(read(&bytes, &moved).is_err());
+
         let mut past = bytes.clone();
         let root_first = (HEADER_BYTES + BOUNDS_BYTES) as usize;
         past[root_first..root_first + 4].copy_from_slice(&u32::MAX.to_le_bytes());
         assert!(read(&past, &mesh).is_err());
+
         let mut repeated = bytes.clone();
         let triangle_bytes = TRIANGLE_BYTES as usize;
         let order_offset = bytes.len() - mesh.triangle_count() * triangle_bytes;
         repeated.copy_within(order_offset..order_offset + triangle_bytes, order_offset + triangle_bytes);
         assert!(read(&repeated, &mesh).is_err());
+    }
+
+    #[test]
+    fn a_stored_tree_with_an_unreachable_node_is_refused() {
+        let mesh = primitives::material_ball();
+        let mut bytes = stored(&Bvh::new(&mesh));
+        let node_count = u64::from_le_bytes(bytes[..8].try_into().unwrap());
+        let order_start = (HEADER_BYTES + node_count * NODE_BYTES) as usize;
+
+        // The extra node leaves the reachable tree and its triangle coverage intact
+        bytes[..8].copy_from_slice(&(node_count + 1).to_le_bytes());
+        bytes.splice(order_start..order_start, [0; NODE_BYTES as usize]);
+
+        assert!(Bvh::read_for(&mesh, &mut bytes.as_slice(), bytes.len() as u64).is_err());
     }
 
     #[test]

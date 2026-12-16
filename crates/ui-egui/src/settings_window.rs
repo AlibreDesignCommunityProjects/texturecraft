@@ -570,8 +570,11 @@ fn general(
     });
 
     section(ui, n_("BAKING OPTIONS"));
-    text_check(ui, n_("Save preprocessed scene files"), &mut prefs.save_preprocessed_scene_files);
-    ui.small(tr("Keeps the prepared high poly meshes in the local cache directory, so loading the same files again starts sooner."));
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        text_check(ui, n_("Save preprocessed scene files"), &mut prefs.save_preprocessed_scene_files);
+        ui.small(tr("Keeps the prepared high poly meshes in the local cache directory, so loading the same files again starts sooner."));
+    }
     text_check(ui, n_("Enable live preview baking process"), &mut prefs.live_preview_baking);
 
     #[cfg(not(target_arch = "wasm32"))]

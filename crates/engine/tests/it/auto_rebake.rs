@@ -139,6 +139,21 @@ fn a_skew_stroke_rebakes_only_its_box_and_the_box_matches_a_whole_bake() {
 }
 
 #[test]
+fn a_single_uv_tile_with_a_size_override_keeps_skew_rebakes_regional() {
+    let mut session = baked_plane();
+    execute(&mut session, "textureSet.uvTiles", &json!({"enabled": true})).unwrap();
+    execute(&mut session, "textureSet.tile.resolution", &json!({"tile": 1001, "resolution": 256})).unwrap();
+    execute(&mut session, "bake.run", &json!({"resolution": 64, "maps": ["position"], "dilation": 0})).unwrap();
+
+    execute(&mut session, "bake.skew.paint", &json!({"points": [[0.5, 0.5]], "radius": 0.05, "size": 64})).unwrap();
+
+    let region = session.bake_painted_task(0, BakedMap::Position).unwrap().region.expect("one tile can rebake the painted box");
+    let (width, height) = (region.max.0 - region.min.0, region.max.1 - region.min.1);
+    eprintln!("Position rebake region: {width}×{height} texels");
+    assert!(region.contains(32, 32) && width < 32 && height < 32, "expected a small box around the stroke, got {width}×{height}");
+}
+
+#[test]
 fn a_stroke_painted_while_the_rebake_runs_waits_for_the_next_one() {
     let mut session = super::bake::leaning_session(true);
     execute(&mut session, "bake.run", &json!({ "maps": ["position"], "dilation": 2 })).unwrap();

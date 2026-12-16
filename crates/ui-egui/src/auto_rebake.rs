@@ -79,7 +79,7 @@ pub(crate) fn poll(app: &mut TextureCraftApp, ctx: &egui::Context) {
 pub(crate) fn stop(app: &mut TextureCraftApp) {
     let Some(rebake) = app.bake.as_ref().and_then(|job| job.rebake) else { return };
 
-    app.cancel_bake();
+    app.cancel_bake_for_leaving();
     app.auto_rebake.tried.retain(|tried| *tried != rebake);
 }
 

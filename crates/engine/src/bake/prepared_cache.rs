@@ -10,6 +10,7 @@ use texturecraft_core::{fingerprint, fingerprint_words};
 use texturecraft_geom::{Bvh, Mesh};
 
 use super::BakeMesh;
+use super::prepared_cache_suppression::PreparedCacheSuppression;
 
 /// The folder in use; None: off (the default until the app or CLI turns it on)
 static FOLDER: Mutex<Option<PathBuf>> = Mutex::new(None);
@@ -23,16 +24,26 @@ const CAP_BYTES: u64 = 2 << 30;
 /// A temporary file left this long by a writer that stopped is removed
 const STALE_TEMPORARY: Duration = Duration::from_secs(60 * 60);
 
+const CACHE_FILE_PREFIX: &str = "texturecraft-bvh-";
 const ENTRY_EXTENSION: &str = "bvh";
-const TEMPORARY_EXTENSION: &str = "tmp";
+const TEMPORARY_SUFFIX: &str = ".tmp";
 
 /// Keep prepared high polys in `folder` (made when first needed), or keep none (`None`)
 pub fn set_prepared_cache(folder: Option<PathBuf>) {
     *FOLDER.lock().unwrap_or_else(PoisonError::into_inner) = folder;
 }
 
+/// Run a synchronous request without accessing the desktop's prepared cache.
+pub fn without_prepared_cache<T>(operation: impl FnOnce() -> T) -> T {
+    PreparedCacheSuppression::during(operation)
+}
+
 /// The ray tree of `mesh` (the high polys `high` merged): from the cache when it holds one, else built and stored
 pub(crate) fn bvh_for(high: &[BakeMesh], mesh: &Mesh) -> Bvh {
+    if PreparedCacheSuppression::active() {
+        return Bvh::new(mesh);
+    }
+
     let folder = FOLDER.lock().unwrap_or_else(PoisonError::into_inner).clone();
     match folder {
         Some(folder) => PreparedCache { folder, cap: CAP_BYTES }.bvh(key(high, mesh), mesh).0,
@@ -65,11 +76,12 @@ impl PreparedCache {
 
         let bvh = Bvh::new(mesh);
         self.store(key, &bvh);
+
         (bvh, false)
     }
 
     fn entry(&self, key: u64) -> PathBuf {
-        self.folder.join(format!("{key:016x}.{ENTRY_EXTENSION}"))
+        self.folder.join(format!("{CACHE_FILE_PREFIX}{key:016x}.{ENTRY_EXTENSION}"))
     }
 
     /// The tree stored under `key` when it is there and fits `mesh`; an entry that does not is deleted
@@ -90,7 +102,7 @@ impl PreparedCache {
 
         match read {
             Ok(bvh) => {
-                // Mark it as just used, for the cap
+                // Update recency for eviction
                 let _ = File::options().write(true).open(&path).and_then(|file| file.set_modified(SystemTime::now()));
                 Some(bvh)
             }
@@ -109,17 +121,18 @@ impl PreparedCache {
             return;
         }
 
-        let temporary = self.folder.join(format!("{key:016x}.{}.{TEMPORARY_EXTENSION}", std::process::id()));
-        let written = File::create(&temporary).and_then(|file| {
-            let mut out = BufWriter::new(file);
+        let Ok(mut temporary) = tempfile::Builder::new().prefix(CACHE_FILE_PREFIX).suffix(TEMPORARY_SUFFIX).tempfile_in(&self.folder) else { return };
+
+        let written = (|| {
+            let mut out = BufWriter::new(temporary.as_file_mut());
             out.write_all(MAGIC)?;
             bvh.write_to(&mut out)?;
-            out.into_inner().map_err(std::io::IntoInnerError::into_error).map(drop)
-        });
+            out.flush()
+        })();
 
-        // Another process may hold the entry open (Windows): it keeps its copy
-        if written.and_then(|()| fs::rename(&temporary, self.entry(key))).is_err() {
-            let _ = fs::remove_file(&temporary);
+        // Concurrent writers use separate temporary files and a failed persist cleans up its own file
+        if written.is_ok() {
+            let _ = temporary.persist(self.entry(key));
         }
 
         self.trim();
@@ -130,16 +143,21 @@ impl PreparedCache {
         let Ok(listing) = fs::read_dir(&self.folder) else { return };
         let now = SystemTime::now();
         let mut entries = Vec::new();
+
         for item in listing.flatten() {
+            let name = item.file_name();
+            let Some(name) = name.to_str().filter(|name| name.starts_with(CACHE_FILE_PREFIX)) else { continue };
             let path = item.path();
             let Ok(meta) = item.metadata() else { continue };
+            if !meta.is_file() {
+                continue;
+            }
+
             let used = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-            match path.extension().and_then(|extension| extension.to_str()) {
-                Some(ENTRY_EXTENSION) => entries.push((used, meta.len(), path)),
-                Some(TEMPORARY_EXTENSION) if now.duration_since(used).is_ok_and(|age| age > STALE_TEMPORARY) => {
-                    let _ = fs::remove_file(&path);
-                }
-                _ => {}
+            if path.extension().is_some_and(|extension| extension == ENTRY_EXTENSION) {
+                entries.push((used, meta.len(), path));
+            } else if name.ends_with(TEMPORARY_SUFFIX) && now.duration_since(used).is_ok_and(|age| age > STALE_TEMPORARY) {
+                let _ = fs::remove_file(&path);
             }
         }
 
@@ -167,7 +185,14 @@ mod tests {
     /// The entries in `folder`
     fn entries(folder: &Path) -> Vec<PathBuf> {
         let mut found: Vec<PathBuf> = fs::read_dir(folder)
-            .map(|listing| listing.flatten().map(|item| item.path()).filter(|path| path.extension().is_some_and(|e| e == ENTRY_EXTENSION)).collect())
+            .map(|listing| {
+                listing
+                    .flatten()
+                    .filter(|item| item.file_name().to_str().is_some_and(|name| name.starts_with(CACHE_FILE_PREFIX)))
+                    .map(|item| item.path())
+                    .filter(|path| path.extension().is_some_and(|extension| extension == ENTRY_EXTENSION))
+                    .collect()
+            })
             .unwrap_or_default();
         found.sort();
         found
@@ -197,16 +222,19 @@ mod tests {
         let cache = cache(root.path());
         cache.bvh(7, &mesh);
 
-        // Other contents have another key
+        // A different key must miss even when the mesh matches
         assert!(!cache.bvh(8, &mesh).1);
-        // An entry for another mesh, a truncated one and one of another format are deleted and rebuilt
+
+        // A matching key still requires a valid tree for this geometry
         let mut moved = mesh.clone();
         moved.positions[0] += Vec3::splat(50.0);
         assert!(!cache.bvh(7, &moved).1);
+
         let entry = cache.entry(8);
         let bytes = fs::read(&entry).unwrap();
         fs::write(&entry, &bytes[..bytes.len() / 2]).unwrap();
         assert!(!cache.bvh(8, &mesh).1);
+
         fs::write(&entry, [b"TCPREP00".as_slice(), &bytes[MAGIC.len()..]].concat()).unwrap();
         assert!(!cache.bvh(8, &mesh).1);
         assert!(cache.bvh(8, &mesh).1, "the rebuilt entry is stored again");
@@ -225,11 +253,34 @@ mod tests {
         for key in [1, 2] {
             File::options().write(true).open(cache.entry(key)).unwrap().set_modified(old + Duration::from_secs(key)).unwrap();
         }
+
         // Reading 1 makes 2 the least recently used, so storing 3 drops 2
         assert!(cache.bvh(1, &mesh).1);
         cache.bvh(3, &mesh);
 
         assert_eq!(entries(&cache.folder), [cache.entry(1), cache.entry(3)]);
+    }
+
+    #[test]
+    fn trimming_preserves_files_that_do_not_belong_to_the_cache() {
+        let root = tempfile::tempdir().unwrap();
+        let mesh = primitives::material_ball();
+        let entry_bytes = Bvh::new(&mesh).stored_len() + MAGIC.len() as u64;
+        let cache = PreparedCache { folder: root.path().join("prepared"), cap: entry_bytes * 2 };
+        fs::create_dir_all(&cache.folder).unwrap();
+        let other_tree = cache.folder.join("reference.bvh");
+        let other_temporary = cache.folder.join("backup.tmp");
+        for path in [&other_tree, &other_temporary] {
+            fs::write(path, b"user data").unwrap();
+            File::options().write(true).open(path).unwrap().set_modified(SystemTime::now() - STALE_TEMPORARY * 2).unwrap();
+        }
+
+        cache.bvh(1, &mesh);
+        cache.bvh(2, &mesh);
+
+        assert_eq!(fs::read(other_tree).unwrap(), b"user data");
+        assert_eq!(fs::read(other_temporary).unwrap(), b"user data");
+        assert!(cache.entry(1).exists() && cache.entry(2).exists(), "only cache entries count against the cap");
     }
 
     #[test]
@@ -254,7 +305,8 @@ mod tests {
         set_prepared_cache(Some(folder.clone()));
         meshes.rebuild().unwrap();
         set_prepared_cache(None);
-        // Other tests may rebuild meanwhile, so only this mesh's entry is looked for
+
+        // Concurrent tests may add other meshes
         let entry = PreparedCache { folder: folder.clone(), cap: CAP_BYTES }.entry(key(&[high], &mesh));
         assert!(entries(&folder).contains(&entry));
     }

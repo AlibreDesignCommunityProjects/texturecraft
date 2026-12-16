@@ -25,6 +25,16 @@ index}` reorders an effect within its stack (0 = bottom) and `effect.duplicate {
 one just above itself. `effect.moveUp {effect?}` / `effect.moveDown {effect?}` move the named (or
 selected) effect one place and reply `{moved}` (false at that end). `effect.copy {effect?}` and `effect.cut {effect?}` put an effect on the
 layer clipboard, and `effect.paste {layer?, target?}` adds it to another layer's content or mask.
+
+On color content, `effect.add.levels` and `effect.set` accept `rgb` with `red`, `green`, or
+`blue` entries. Each entry takes any of `inLow`, `inHigh`, `gamma`, `outLow`, and `outHigh`.
+For example, `effect.set {"effect": 12, "rgb": {"blue": {"outLow": 0.15}}}` lifts the blue
+shadows. Omitted fields keep their values and `"blue": null` resets blue. The top-level
+handles still set the combined curve, applied after the three component curves. The
+existing `clamp` setting applies to the combined and modified component curves.
+`project.inspect` reports the component curves in `rgb` alongside the combined
+`levels` array. Masks and scalar channels use the combined curve.
+
 `layer.select {layers: [id], layer?}` selects several layers of one texture set at once (`layer`
 is the active one), and `{layer, range: true}` / `{layer, toggle: true}` do what Shift+click and
 Ctrl+click do in the Layers panel. `layer.select {layer, target}` takes `content`, `mask`, or
@@ -235,6 +245,8 @@ loaded mesh's longest side, and never less than 0.05, 10 and 1; the short `maxFr
 `maxRear` and `maxDistance` forms are cut at those limits or at 1 (cage) and 10 (occluder),
 whichever is larger. Switching the cage's `relative_to_bounding_box` converts each set's cage
 distances that the call leaves out, sync partners included, so the cage stays where it was.
+If a converted distance exceeds the new unit's limit, the patch is refused. Supply a distance
+within the new limit to switch units and resize the cage in the same edit.
 For Position, `positionOneAxis: true` keeps each set's existing single axis and switches an
 All Axis set to X. Passing `false` switches each target to All Axis.
 
@@ -461,7 +473,7 @@ app is in Bake mode, an auto-rebake map that goes out of date is baked again on 
 background, alone (with every checked map when the output size changed), once what it is baked
 from has stopped changing for half a second; a change during that bake restarts it. A skew or cage stroke (`bake.skew.paint`, `bake.cage.paint`) on a set that
 bakes from a high poly makes the app bake its auto-rebake map again only inside the stroke's UV
-box and pads the result. Curvature, height, thickness, UV-tiled sets, and resized maps bake
+box and pads the result. Curvature, height, thickness, sets with multiple UV tiles, and resized maps bake
 whole. The first `bake.skew.paint` stroke of a set (no skew map yet) turns Auto-rebake on for its
 `normal` map when the set has none, in the stroke's undo step. The headless CLI does not rebake by
 itself: run `bake.run` there.
@@ -512,9 +524,9 @@ corner, default true) and `libraries`
 (the folders the shelf scans for saved smart materials and masks). `live_preview_baking` enables
 the automatic Bake mode map preview when the panel's Map Preview switch is also on, and lets a
 bake or automatic rebake show each map in the 3D view as it finishes (off leaves the view alone).
-`save_preprocessed_scene_files` (default true) keeps the prepared high polys' ray trees in the
-`prepared` folder of `local_cache_directory`, so loading the same files again starts sooner;
-headless MCP sessions and `serve` keep none. `show_keyboard_helper` and `only_selected_material_when_painting`
+`save_preprocessed_scene_files` (default true on native builds) keeps the prepared high polys'
+ray trees in the `prepared` folder of `local_cache_directory`, so loading the same files again
+starts sooner. Agent requests and `serve` skip this cache. `show_keyboard_helper` and `only_selected_material_when_painting`
 are stored preferences for future use. Cooked material maps and packages for MaterialCraft go to
 the `work` folder of `local_cache_directory`; an empty or relative path selects the app's per-user
 cache directory, or the profile cache for Nightly.

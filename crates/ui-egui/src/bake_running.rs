@@ -38,13 +38,14 @@ pub(crate) fn show(app: &mut TextureCraftApp, ctx: &egui::Context) {
     // A bake that ended while asked no longer holds anything up
     if app.bake.is_none() {
         app.ui.windows.bake_running = None;
-        ctx.data_mut(|data| data.remove::<bool>(focused_id()));
+        ctx.data_mut(|data| data.remove::<Option<u64>>(focused_id()));
         go_on(app, ctx, pending);
         return;
     }
 
     let (body, stop) = wording(&pending);
     let tokens = Tokens::get(ctx);
+    let project_id = app.session.project_id;
     let (mut open, mut keep, mut stop_bake) = (true, false, false);
     crate::windows::dialog(ctx, DIALOG_ID, tr("Bake Running"), &mut open).show(ctx, |ui| {
         if let Some(status) = app.bake_status() {
@@ -62,9 +63,11 @@ pub(crate) fn show(app: &mut TextureCraftApp, ctx: &egui::Context) {
                 let keep_button = ui.add(primary_button(ui, tr("Keep Baking")));
 
                 // Keep Baking takes the focus once, when the question appears
-                if !ctx.data_mut(|data| std::mem::replace(data.get_temp_mut_or_default::<bool>(focused_id()), true)) {
+                let focused_project = ctx.data_mut(|data| data.get_temp_mut_or_default::<Option<u64>>(focused_id()).replace(project_id));
+                if focused_project != Some(project_id) {
                     keep_button.request_focus();
                 }
+
                 paint_keyboard_focus(ui, &keep_button, &tokens);
                 keep = keep_button.clicked();
                 let stop_button = ui.button(tr(stop));
@@ -76,8 +79,9 @@ pub(crate) fn show(app: &mut TextureCraftApp, ctx: &egui::Context) {
     });
 
     if keep || !open || stop_bake {
-        ctx.data_mut(|data| data.remove::<bool>(focused_id()));
+        ctx.data_mut(|data| data.remove::<Option<u64>>(focused_id()));
     }
+
     if keep || !open {
         app.ui.windows.bake_running = None;
         #[cfg(not(target_arch = "wasm32"))]
@@ -108,7 +112,7 @@ fn wording(pending: &Unsaved) -> (&'static str, &'static str) {
     }
 }
 
-/// Whether Keep Baking already took the focus, kept apart from the window's own state
+/// The project whose Bake Running dialog already gave Keep Baking the focus
 fn focused_id() -> egui::Id {
     egui::Id::unique(DIALOG_ID).with("focused")
 }

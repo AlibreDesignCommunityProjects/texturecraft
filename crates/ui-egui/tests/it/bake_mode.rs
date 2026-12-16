@@ -617,6 +617,7 @@ fn the_view_menu_picks_the_neutral_or_the_painted_material_in_bake_mode() {
     harness.run_steps(2);
 
     assert!(harness.state().ui.bake_visualization.neutral_shown, "bake mode starts on the neutral material");
+
     // A split shows the 3D and the 2D view, each with the picker of the one view list
     harness.get_all_by_value("Neutral Material").next().unwrap().click();
     harness.run_steps(3);
@@ -779,11 +780,14 @@ fn cage_distance_reaches_five_units_on_a_180_unit_mesh() {
     for position in &mut mesh.positions {
         *position *= scale;
     }
+
     let mut session = texturecraft_engine::Session::new_project("Large mesh", mesh, "builtin:material_ball", None, 128).unwrap();
+
     // The sets share their cage settings, so the option is off on all of them, as the panel's check leaves it
     for texture_set in &mut session.doc.project.texture_sets {
         texture_set.bake.cage.relative_to_bounding_box = false;
     }
+
     session.add_high_poly_bytes("High.obj", b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n".to_vec()).unwrap();
     let mut harness = Harness::builder()
         .with_size(egui::vec2(1600.0, 1500.0))

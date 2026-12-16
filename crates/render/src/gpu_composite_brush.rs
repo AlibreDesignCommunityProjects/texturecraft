@@ -269,6 +269,7 @@ mod tests {
         let settings = BrushSettings { alpha: BrushAlpha::Round, backface_culling: false, ..Default::default() };
         let stamps: Vec<UvStamp> = (0..14)
             .map(|i| UvStamp {
+                clip: None,
                 center: texturecraft_geom::glam::Vec2::new(0.15 + i as f32 * 0.05, 0.35 + i as f32 * 0.04),
                 radius: 0.1,
                 angle: 0.0,

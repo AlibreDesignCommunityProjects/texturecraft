@@ -233,6 +233,27 @@ fn a_bake_ending_while_asked_lets_the_action_go_on() {
 }
 
 #[test]
+fn a_close_waiting_on_a_bake_does_not_close_a_replacement_project() {
+    let mut h = harness(false);
+    start_a_long_bake(&mut h);
+    let ctx = h.ctx.clone();
+    texturecraft_ui_egui::menus::invoke(h.state_mut(), &ctx, "file.close");
+    h.run_steps(2);
+    assert!(h.state().ui.windows.bake_running.is_some());
+
+    let cancel = texturecraft_ui_egui::control::handle(h.state_mut(), &ctx, "ui.bake.cancel", &serde_json::Value::Null);
+    assert_eq!(cancel["ok"], true, "{cancel}");
+    let open = texturecraft_ui_egui::control::handle(h.state_mut(), &ctx, "command.run", &serde_json::json!({"id": "project.sample"}));
+    assert_eq!(open["ok"], true, "{open}");
+    let replacement = h.state().session.project_id;
+    h.run_steps(3);
+
+    assert_eq!(h.state().session.project_id, replacement, "the old project's pending Close was discarded");
+    assert!(h.state().session.project_open);
+    assert!(h.state().ui.windows.bake_running.is_none());
+}
+
+#[test]
 fn the_control_channel_does_not_replace_the_project_during_a_bake() {
     let mut h = harness(false);
     start_a_long_bake(&mut h);
@@ -262,6 +283,35 @@ fn quitting_during_an_automatic_rebake_closes_without_asking() {
     h.run_steps(2);
     assert!(h.state().ui.windows.bake_running.is_none(), "no question");
     assert!(h.state().bake.is_none(), "the rebake stopped");
+}
+
+#[test]
+fn quitting_with_an_automatic_rebake_result_waiting_does_not_ask_to_save_it() {
+    use texturecraft_engine::core::{BakeResolution, BakedMap};
+
+    let mut h = harness(false);
+    let app = h.state_mut();
+    app.session.doc.baked.clear();
+    let set = &mut app.session.doc.project.texture_sets[0];
+    set.bake.common.resolution = BakeResolution::R32;
+    set.bake.maps.select([BakedMap::AmbientOcclusion]);
+    app.start_bake(vec![0]);
+    make_it_a_rebake(&mut h);
+    h.step();
+    let running = h.state().bake.as_ref().and_then(|job| job.current.as_ref()).expect("the bake worker started");
+    let result = running.maps.recv_timeout(std::time::Duration::from_secs(10)).expect("the worker produced a map");
+    drop(running.receiver.recv_timeout(std::time::Duration::from_secs(10)).expect("the worker completed").unwrap());
+    let map_buffer = std::sync::Arc::downgrade(&result.data);
+    let running = h.state_mut().bake.as_mut().and_then(|job| job.current.as_mut()).unwrap();
+    running.finished.resolution = result.resolution;
+    running.finished.maps.insert(result.map, result.data);
+
+    request_close(&mut h);
+
+    assert!(!sent(&h, &ViewportCommand::CancelClose), "the finished map does not turn a clean project into an unsaved project");
+    assert!(h.state().ui.windows.unsaved.is_none());
+    assert!(h.state().session.doc.baked.values().all(|baked| baked.maps.is_empty()));
+    assert!(map_buffer.upgrade().is_none(), "canceling the rebake releases its result");
 }
 
 #[test]

@@ -31,6 +31,7 @@ pub fn show(app: &mut TextureCraftApp, ctx: &egui::Context) {
     #[cfg(target_arch = "wasm32")]
     export_mesh(app, ctx);
     crate::pbr_import::window(app, ctx);
+    discard_replaced_prompt(app);
     crate::bake_running::show(app, ctx);
     unsaved(app, ctx);
     reset_ui(app, ctx);
@@ -87,6 +88,7 @@ fn discard_replaced_prompt(app: &mut TextureCraftApp) {
 
     app.prompt_project_id = app.session.project_id;
     app.ui.windows.unsaved = None;
+    app.ui.windows.bake_running = None;
     #[cfg(not(target_arch = "wasm32"))]
     {
         app.saving_for_prompt = false;

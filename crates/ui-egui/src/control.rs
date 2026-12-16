@@ -177,6 +177,11 @@ fn replace_refusal(app: &TextureCraftApp) -> Option<&'static str> {
 /// An agent's request: agent-folder file tools plus the common methods, refusing files outside the agent folders ([`handle`] is the person's own channel)
 #[cfg(not(target_arch = "wasm32"))]
 pub fn handle_agent(app: &mut TextureCraftApp, ctx: &egui::Context, method: &str, params: &Value, scope: &crate::agents::AgentScope) -> Value {
+    texturecraft_engine::bake::without_prepared_cache(|| handle_agent_request(app, ctx, method, params, scope))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn handle_agent_request(app: &mut TextureCraftApp, ctx: &egui::Context, method: &str, params: &Value, scope: &crate::agents::AgentScope) -> Value {
     let id = params.get("id").and_then(Value::as_str).unwrap_or_default();
     match method {
         texturecraft_automation::agents::FOLDERS_METHOD => ok(texturecraft_automation::agents::folders_answer(&scope.workspace)),
@@ -234,20 +239,23 @@ fn agent_files(app: &mut TextureCraftApp, method: &str, params: &Value, scope: &
 
     let workspace = &scope.workspace;
     let mut params = params.clone();
-    // The project's own file, when it is in the write folder
+
+    // Implicit Save is allowed only inside the write folder
     if method == "project.save" && params.get("path").is_none_or(Value::is_null) {
         let own = app.session.path.clone().ok_or("the project has no file yet: give `path`, relative to the write folder (agent_folders)")?;
         let rel = relative_in(workspace.write_folder(), std::path::Path::new(&own))
             .ok_or("the project's own file is outside the folder agents can save to: give `path`, relative to the write folder (agent_folders)")?;
         params["path"] = json!(rel);
     }
+
     let path_before = app.session.path.clone();
     let closed = texturecraft_engine::Session::closed().map_err(|e| e.to_string())?;
     let session = std::mem::replace(&mut app.session, closed);
     let mut headless = texturecraft_automation::Headless::confined(session, workspace.clone());
     let result = headless.handle(method, &params);
     app.session = headless.into_session();
-    // Workspace paths are relative: keep the real path so Save and the title name the agent's file, even one named like the old path
+
+    // Save and the window title need the absolute path even if the old file had the same name
     if (app.session.path != path_before || (result.is_ok() && matches!(method, "project.open" | "project.save")))
         && let Some(rel) = app.session.path.clone().filter(|p| std::path::Path::new(p).is_relative())
     {

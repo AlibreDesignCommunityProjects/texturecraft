@@ -21,6 +21,7 @@ use texturecraft_engine::{
     texel::TileImage,
 };
 use texturecraft_render::gpu_composite::{CompositeProgram, CompositeRegion, GPU_PIPELINES_PENDING, GPU_SURFACE_PENDING};
+use texturecraft_render::renderer::ViewportHeight;
 use texturecraft_render::{BakeVisualization, CageGeometry, Frame, Renderer, wgpu};
 #[cfg(not(target_arch = "wasm32"))]
 use texturecraft_render::{
@@ -110,6 +111,7 @@ pub type MissingSeamEdges = Vec<Vec<(u32, u32)>>;
 #[derive(Default)]
 pub struct SceneSync {
     pub mesh: Option<(Arc<Mesh>, u64)>,
+    uv_vertices: Option<Vec<[f32; 4]>>,
     mesh_id: u64,
     /// (texels across and down, material) per texture set, the mesh material count and the
     /// viewport texture resolution (display shift).
@@ -1267,6 +1269,7 @@ impl GpuLink {
 
         if self.mesh_id != session.mesh_id {
             out.mesh = Some((session.mesh.clone(), session.mesh_id));
+            out.uv_vertices = session.uv_view_vertices();
             self.mesh_id = session.mesh_id;
             self.aux.clear();
             self.aux_retried.clear();
@@ -1871,6 +1874,8 @@ const MASK_VIEW_BLANK: [u8; 4] = [38, 38, 38, 255];
 /// Paint callback for one view.
 pub struct ViewCallback {
     pub frame: Frame,
+    /// Height settings in project texture-set order for a scene frame.
+    pub set_heights: Vec<ViewportHeight>,
     /// Scene changes, applied by the first view drawn this frame.
     pub sync: Mutex<Option<SceneSync>>,
     pub rect: egui::Rect,
@@ -1939,7 +1944,7 @@ impl CallbackTrait for ViewCallback {
         let mut composite_waiting = false;
         if let Some(mut sync) = sync {
             if let Some((mesh, id)) = &sync.mesh {
-                gpu.renderer.set_mesh(device, queue, mesh, *id);
+                gpu.renderer.set_mesh_with_uv_view(device, queue, mesh, *id, sync.uv_vertices.as_deref());
             }
             #[cfg(not(target_arch = "wasm32"))]
             let apply_started = gpu.diagnostics.as_ref().map(|_| crate::now_ms());
@@ -2058,16 +2063,16 @@ impl CallbackTrait for ViewCallback {
 
         // Also installs (or rejects) full-size textures WebGPU answered for since last frame
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(diagnostics) = &gpu.diagnostics {
-            let started = crate::now_ms();
-            let draw = gpu.renderer.submit_view(device, queue, &self.frame);
+        let draw_timing = gpu.diagnostics.as_ref().map(|diagnostics| (diagnostics, crate::now_ms()));
+        let draw = gpu.renderer.submit_view_with_heights(device, queue, &self.frame, &self.set_heights);
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some((diagnostics, started)) = draw_timing {
             let (bytes, _) = gpu.renderer.material_cache_diagnostics();
             diagnostics.lock().unwrap_or_else(PoisonError::into_inner).record_draw(draw, crate::now_ms() - started, bytes);
-        } else {
-            gpu.renderer.submit_view(device, queue, &self.frame);
         }
         #[cfg(target_arch = "wasm32")]
-        gpu.renderer.submit_view(device, queue, &self.frame);
+        let _ = draw;
+
         gpu.report_cache_usage();
         let failed = gpu.renderer.take_memory_failures();
         if !failed.is_empty() {
@@ -2720,7 +2725,7 @@ pub(crate) mod tests {
             visible: vec![true],
             overlay: Vec::new(),
         };
-        drop(ViewCallback { frame, sync: Mutex::new(Some(out)), rect: egui::Rect::ZERO, lost: gpu.lost.clone() });
+        drop(ViewCallback { frame, set_heights: Vec::new(), sync: Mutex::new(Some(out)), rect: egui::Rect::ZERO, lost: gpu.lost.clone() });
         let replay = gpu.sync(&mut s, None, None, 0, FRAME_BUDGET_MS);
         assert_eq!(replay.tiles.first().map(|t| (t.2, t.3)), Some((15, 15)), "a dropped callback must preserve the dab's priority");
         #[cfg(not(target_arch = "wasm32"))]

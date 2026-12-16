@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Deserialize, Serialize};
 use texturecraft_compose::{BakedMaps, BelowCache, Composite, PaintTarget, PixelStore, SeamPaddingInput, StackKey, StrokePreview, covered_tiles};
-use texturecraft_core::{Channel, ChannelFormat, Layer, LayerId, LayerKind, Project, TextureSet, UvPaddingMode};
+use texturecraft_core::{Channel, ChannelFormat, Layer, LayerId, LayerKind, Project, TextureSet, TileGrid, UvPaddingMode};
 use texturecraft_geom::glam::Vec2;
 use texturecraft_geom::{Bvh, Mesh, OrbitCamera, UvGBuffer};
 use texturecraft_paint::{BrushSettings, EyeDepth, Stroke, StrokeCanvas};
@@ -881,6 +881,52 @@ impl Session {
         (*self.source).clone()
     }
 
+    /// Full-size tile positions and packed texture coordinates for the 2D view. Uniform
+    /// sets can draw directly from the 3D mesh, without an extra buffer.
+    pub fn uv_view_vertices(&self) -> Option<Vec<[f32; 4]>> {
+        let sets = &self.doc.project.texture_sets;
+        if !sets.iter().any(TextureSet::has_mixed_tile_sizes) {
+            return None;
+        }
+
+        let mut vertices: Vec<_> = (0..self.mesh.positions.len())
+            .map(|index| {
+                let uv = self.mesh.uvs.get(index).copied().unwrap_or_default();
+                [uv.x, uv.y, uv.x, uv.y]
+            })
+            .collect();
+
+        let mut mapped_materials = BTreeSet::new();
+        for set in sets {
+            let Some(grid) = set.tile_grid() else { continue };
+
+            if !mapped_materials.insert(set.material) || !set.has_mixed_tile_sizes() {
+                continue;
+            }
+
+            // Atlas packing may duplicate shared vertices while preserving triangle order
+            for triangle in self.mesh.triangles_of(set.material) {
+                let (Some(packed), Some(view_uvs)) = (self.mesh.tri(triangle), self.uv_view_triangle(grid, triangle)) else { continue };
+
+                for (packed_index, uv) in packed.into_iter().zip(view_uvs) {
+                    if let Some(vertex) = vertices.get_mut(packed_index) {
+                        vertex[0] = uv.x;
+                        vertex[1] = uv.y;
+                    }
+                }
+            }
+        }
+
+        Some(vertices)
+    }
+
+    /// The displayed corners of a mixed-resolution triangle, in full-grid UVs.
+    pub(crate) fn uv_view_triangle(&self, grid: TileGrid, triangle: usize) -> Option<[Vec2; 3]> {
+        let [a, b, c] = self.source.tri(triangle)?;
+        let corners = [*self.source.uvs.get(a)?, *self.source.uvs.get(b)?, *self.source.uvs.get(c)?];
+        Some(corners.map(|uv| Vec2::from_array(grid.to_atlas(uv.to_array()))))
+    }
+
     pub fn project(&self) -> &Project {
         &self.doc.project
     }
@@ -1152,8 +1198,14 @@ impl Session {
     /// resolutions) between `before` and the current project, map the mesh's UVs into the new
     /// atlas and rebuild those sets' caches.
     fn follow_uv_layouts(&mut self, before: &Project) -> Result<()> {
-        let layout = |p: &Project, ts: usize| p.texture_sets.get(ts).map(uv_layout);
-        let changed: Vec<usize> = (0..self.doc.project.texture_sets.len()).filter(|ts| layout(before, *ts) != layout(&self.doc.project, *ts)).collect();
+        let changed: Vec<usize> = self
+            .doc
+            .project
+            .texture_sets
+            .iter()
+            .enumerate()
+            .filter_map(|(index, set)| before.texture_sets.get(index).is_none_or(|old| !same_uv_layout(old, set)).then_some(index))
+            .collect();
         let new_layout = !changed.is_empty() || before.texture_sets.len() != self.doc.project.texture_sets.len();
         let mesh = if new_layout { tiled_mesh(&self.source, &self.doc.project) } else { self.mesh.clone() };
 
@@ -1162,6 +1214,38 @@ impl Session {
         for (index, set) in self.doc.project.texture_sets.iter().enumerate() {
             if changed.binary_search(&index).is_ok() || self.caches.get(index).is_none_or(|cache| cache.size != set.size()) {
                 rebuilt.push((index, SetCache::new(&mesh, set)?));
+            }
+        }
+
+        let active_set = self.ts();
+        if let Some((_, next_cache)) = rebuilt.iter().find(|(index, _)| *index == active_set)
+            && let Some(installed_cache) = self.caches.get(active_set)
+            && let (Some(old_set), Some(new_set)) = (before.texture_sets.get(active_set), self.doc.project.texture_sets.get(active_set))
+            && old_set.uv_tiles == new_set.uv_tiles
+        {
+            let old = &installed_cache.composite.block_scales;
+            let new = &next_cache.composite.block_scales;
+
+            // A rejected layout may be in the previous document while the tools still use the installed cache's layout
+            if old.layout().2 != new.layout().2 {
+                let remap = |uv| new.atlas_uv(old.view_uv(uv, uv));
+                if self.tool.path.uv {
+                    for point in &mut self.tool.path.points {
+                        let [x, y] = remap([point.x, point.y]);
+                        point.x = x;
+                        point.y = y;
+                    }
+                }
+
+                if let Some(source) = &mut self.tool.clone_source {
+                    let next = remap(source.uv);
+                    if let Some(offset) = &mut source.offset {
+                        let target = remap([source.uv[0] - offset[0], source.uv[1] - offset[1]]);
+                        *offset = [next[0] - target[0], next[1] - target[1]];
+                    }
+
+                    source.uv = next;
+                }
             }
         }
 
@@ -2011,9 +2095,18 @@ pub(crate) fn detect_uv_tiles(mesh: &Mesh, m: usize, mode: Option<bool>, log: &m
     }
 }
 
-/// Where texture set `t`'s UV tiles sit in its atlas (the mesh maps its UVs by this).
-pub(crate) fn uv_layout(t: &TextureSet) -> (usize, Vec<(u32, f32)>) {
-    (t.material, t.uv_tiles.iter().map(|u| (*u, t.tile_scale(*u))).collect())
+/// Whether the mesh can keep its packed UV coordinates after a texture set edit.
+pub(crate) fn same_uv_layout(before: &TextureSet, after: &TextureSet) -> bool {
+    if before.material != after.material || before.uv_tiles != after.uv_tiles {
+        return false;
+    }
+
+    if before.resolution == after.resolution && before.tile_resolutions == after.tile_resolutions {
+        return true;
+    }
+
+    // A proportional resize preserves the UVs even when the block size changes
+    before.block_scales().layout().2 == after.block_scales().layout().2
 }
 
 pub(crate) fn next_mesh_id() -> u64 {
@@ -2047,6 +2140,7 @@ mod failing_caches {
     thread_local! {
         /// Builds left before every further build fails (None: none fails)
         static BUILDS_LEFT: Cell<Option<usize>> = const { Cell::new(None) };
+        static FAIL_NEXT_BUILD: Cell<bool> = const { Cell::new(false) };
     }
 
     /// Let `builds` more set caches build on this thread, then fail every one after them
@@ -2054,7 +2148,15 @@ mod failing_caches {
         BUILDS_LEFT.set(Some(builds));
     }
 
+    pub(super) fn fail_next() {
+        FAIL_NEXT_BUILD.set(true);
+    }
+
     pub(super) fn fails_now() -> bool {
+        if FAIL_NEXT_BUILD.take() {
+            return true;
+        }
+
         match BUILDS_LEFT.get() {
             Some(0) => true,
             Some(left) => {
@@ -2069,6 +2171,41 @@ mod failing_caches {
 #[cfg(test)]
 mod uv_layout_tests {
     use super::*;
+    use serde_json::json;
+    use texturecraft_geom::glam::Vec3;
+
+    #[test]
+    fn a_failed_tile_resize_leaves_tool_coordinates_in_the_restored_layout() {
+        // Stretch a generated plane's UVs across two tiles
+        let mut mesh = texturecraft_geom::primitives::plane(1.0, 2);
+        for uv in &mut mesh.uvs {
+            uv.x *= 2.0;
+        }
+
+        let mut session = Session::new_project("Two tiles", mesh, "builtin:test", None, 256).unwrap();
+        let path_point = Vec3::new(0.75, 0.5, 0.0);
+        let clone_source = CloneSource { uv: [0.75, 0.5], offset: Some([0.5, 0.25]) };
+        session.tool.path.push(path_point, true);
+        session.tool.clone_source = Some(clone_source);
+        let resize = json!({"tile": 1002, "resolution": 128});
+
+        failing_caches::fail_next();
+        let error = crate::execute(&mut session, "textureSet.tile.resolution", &resize).unwrap_err();
+
+        assert!(error.to_string().contains("Not enough memory (injected)"));
+        assert_eq!(session.doc.project.texture_sets[0].tile_resolution(1002), 256);
+        assert_eq!(
+            (session.tool.path.points[0], session.tool.clone_source),
+            (path_point, Some(clone_source)),
+            "the failed resize must preserve both tool coordinates and the clone offset"
+        );
+        assert!(!session.can_undo(), "the failed resize did not add an undo step");
+
+        crate::execute(&mut session, "textureSet.tile.resolution", &resize).unwrap();
+
+        assert_eq!(session.tool.path.points[0], Vec3::new(0.625, 0.25, 0.0));
+        assert_eq!(session.tool.clone_source, Some(CloneSource { uv: [0.625, 0.25], offset: Some([0.375, 0.0]) }));
+    }
 
     #[test]
     fn failed_history_resize_preserves_saved_state_and_can_retry() {

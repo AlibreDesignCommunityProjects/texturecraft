@@ -10,6 +10,7 @@ use texturecraft_engine::camera_cmds::DEFAULT_CAMERA;
 use texturecraft_engine::core::BakedMap;
 use texturecraft_engine::geom::glam::{Vec2, Vec3};
 use texturecraft_engine::{Session, Tool, ViewMode};
+use texturecraft_render::renderer::ViewportHeight;
 use texturecraft_render::{Frame, SetHighlight, Shade, ViewKind};
 
 use crate::TextureCraftApp;
@@ -155,10 +156,10 @@ pub fn central(app: &mut TextureCraftApp, ui: &mut Ui) {
     let full = ui.available_rect_before_wrap();
     path_keys(app, ui);
 
-    // Rendering shows the 3D view only; Baking keeps the layout, so skew painting has the 2D view beside the 3D one
+    // Keep both views available for skew painting in Baking mode
     let layout = if mode == crate::state::Mode::Rendering { ViewLayout::Only3D } else { app.ui.layout };
 
-    // In 3D/2D the Bake bar and what stacks on it centre under the 3D view, clear of the divider and the 2D view's labels
+    // Keep the bake controls clear of the split divider and the UV labels
     let mut bake_area = full;
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -197,7 +198,7 @@ pub fn central(app: &mut TextureCraftApp, ui: &mut Ui) {
 
     sync.finish(app, ui, aux_view);
 
-    // The bake bar goes first so the compile notice and the bake warnings can stack above it, not under it
+    // The bake bar anchors the notices and warnings above it
     let bake_bar = (mode == crate::state::Mode::Baking).then(|| crate::bake_mode::bake_bar(app, ui.ctx(), bake_area));
     let notice = crate::shader_compile_notice::show(app, ui, bake_bar.map_or(full, |_| bake_area), bake_bar);
     crate::layer_pick_list::show(app, ui.ctx());
@@ -411,6 +412,10 @@ fn wireframe_shown(ui: &crate::state::UiState, polygon_fill_tool: bool) -> bool 
 const POLYGON_FILL_WIREFRAME_OPACITY: f32 = 0.4;
 
 fn shade(app: &TextureCraftApp) -> Shade {
+    shade_for_view(app, Some(app.session.ts()))
+}
+
+fn shade_for_view(app: &TextureCraftApp, texture_set_index: Option<usize>) -> Shade {
     let (view_mode, channel) = match app.session.view {
         _ if quick_mask_shown(app) => (VIEW_MODE_AUX_TEXTURE, 0),
         ViewMode::Material => (VIEW_MODE_MATERIAL, 0),
@@ -419,12 +424,12 @@ fn shade(app: &TextureCraftApp) -> Shade {
         ViewMode::UvChecker => (VIEW_MODE_UV_CHECKER, 0),
         ViewMode::NormalHeightMesh => (VIEW_MODE_NORMAL_HEIGHT_MESH, 0),
     };
-    let set_index = app.session.ts();
-    let active_set = app.session.doc.project.texture_sets.get(set_index);
-    let height_strength = active_set.map(|texture_set| texture_set.atlas_height_strength()).unwrap_or(1.0);
-    let height_y_factor = active_set.map_or(1.0, |texture_set| texture_set.atlas_height_y_factor());
-    let height_in_normal = active_set.is_none_or(|texture_set| texture_set.height_in_normal());
-    let height_to_normal = active_set.map_or_else(Default::default, |texture_set| texture_set.height_to_normal);
+
+    let texture_set = texture_set_index.and_then(|index| app.session.doc.project.texture_sets.get(index));
+    let height_strength = texture_set.map_or(1.0, |set| set.atlas_height_strength());
+    let height_y_factor = texture_set.map_or(1.0, |set| set.atlas_height_y_factor());
+    let height_in_normal = texture_set.is_none_or(|set| set.height_in_normal());
+    let height_to_normal = texture_set.map_or_else(Default::default, |set| set.height_to_normal);
 
     // Polygon fill shows the polygons it fills without changing the saved wireframe toggles
     let polygon_fill_tool = tool_acts(app) && app.session.tool.tool == Tool::PolygonFill;
@@ -668,7 +673,9 @@ fn add_callback(app: &mut TextureCraftApp, ui: &Ui, rect: Rect, mut frame: Frame
     if frame.kind == ViewKind::Scene {
         sync.scene_size = Some(frame.size);
     }
-    let callback = ViewCallback { frame, sync: Mutex::new(None), rect, lost: gpu.lost.clone() };
+
+    let set_heights = if frame.kind == ViewKind::Scene { app.session.doc.project.texture_sets.iter().map(ViewportHeight::from).collect() } else { Vec::new() };
+    let callback = ViewCallback { frame, set_heights, sync: Mutex::new(None), rect, lost: gpu.lost.clone() };
     if sync.first.is_none() {
         let painter = ui.painter().clone();
         let slot = painter.add(egui::Shape::Noop);
@@ -1325,7 +1332,7 @@ fn view_3d(app: &mut TextureCraftApp, ui: &mut Ui, rect: Rect, sync: &mut Pendin
         size: frame_size_in_pixels(ui, rect),
         kind: ViewKind::Scene,
         camera: app.session.camera,
-        shade: Shade { highlight: drop_highlight(app, ui, &response), set_hover, ..shade(app) },
+        shade: Shade { highlight: drop_highlight(app, ui, &response), set_hover, ..shade_for_view(app, None) },
         visible: app.session.doc.project.texture_sets.iter().map(|texture_set| texture_set.visible).collect(),
         overlay: crate::symmetry::scene_overlay(app, ui, rect),
     };
@@ -2447,10 +2454,8 @@ fn framed_tile_view(set: &texturecraft_engine::core::TextureSet, size: egui::Vec
     let tile = if set.uv_tiles.contains(&1001) { 1001 } else { set.uv_tiles.iter().copied().min().unwrap_or(1001) };
     let Some((block_x, block_y)) = grid.block(tile) else { return (1.0, [0.0, 0.0]) };
 
-    // The tile's square inside its atlas block, and the zoom that lets it fill what the whole atlas fills at zoom 1
-    let tile_scale = set.tile_scale(tile);
-    let zoom = (grid.cols.max(grid.rows) as f32 / tile_scale).clamp(UV_VIEW_MIN_ZOOM, UV_VIEW_MAX_ZOOM);
-    let center = ((block_x as f32 + tile_scale * 0.5) / grid.cols as f32, (block_y as f32 + tile_scale * 0.5) / grid.rows as f32);
+    let zoom = (grid.cols.max(grid.rows) as f32).clamp(UV_VIEW_MIN_ZOOM, UV_VIEW_MAX_ZOOM);
+    let center = ((block_x as f32 + 0.5) / grid.cols as f32, (block_y as f32 + 0.5) / grid.rows as f32);
     let [scale_x, scale_y] = texturecraft_render::uv_view_scale(size.x / size.y.max(1.0), zoom, set.size());
     (zoom, [-(center.0 * 2.0 - 1.0) * scale_x, -(1.0 - center.1 * 2.0) * scale_y])
 }
@@ -2544,7 +2549,8 @@ fn view_2d(app: &mut TextureCraftApp, ui: &mut Ui, rect: Rect, sync: &mut Pendin
     let set = app.session.doc.project.texture_sets.get(texture_set_index);
     let [scale_x, scale_y] = texturecraft_render::uv_view_scale(size.x / size.y.max(1.0), app.ui.uv_zoom, set.map_or((1, 1), |texture_set| texture_set.size()));
     let view_map = crate::uv_view_map::UvViewMap { rect, scale: [scale_x, scale_y], pan: app.ui.uv_pan, rotation: app.ui.uv_rotation };
-    let to_uv = |pointer: egui::Pos2| view_map.to_uv(pointer);
+    let layout = set.map(|set| set.block_scales()).unwrap_or_default();
+    let to_uv = |pointer: egui::Pos2| Vec2::from_array(layout.atlas_uv(view_map.to_uv(pointer).to_array()));
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(pointer) = response.hover_pos() {
         let uv = to_uv(pointer);
@@ -2552,7 +2558,10 @@ fn view_2d(app: &mut TextureCraftApp, ui: &mut Ui, rect: Rect, sync: &mut Pendin
             sync.hover_uv = Some(uv);
         }
     }
-    let to_screen = |u: f32, v: f32| view_map.to_screen(u, v);
+    let to_screen = |u: f32, v: f32| {
+        let [x, y] = layout.view_uv([u, v], [u, v]);
+        view_map.to_screen(x, y)
+    };
     let show = |_: &TextureCraftApp, point: Vec3| Some(to_screen(point.x, point.y));
     let path_tool = app.session.tool.tool == Tool::Path;
 
@@ -2608,7 +2617,7 @@ fn view_2d(app: &mut TextureCraftApp, ui: &mut Ui, rect: Rect, sync: &mut Pendin
             app,
             ui,
             &response,
-            |session, point| session.polygon_fill_uv(to_uv(point)),
+            |session, point| session.polygon_fill_view_uv(view_map.to_uv(point)),
             |session, corner, opposite| session.drag_polygon_fill_box_uv(to_uv(corner), to_uv(opposite)),
         );
     } else if painting {
@@ -2653,17 +2662,16 @@ fn view_2d(app: &mut TextureCraftApp, ui: &mut Ui, rect: Rect, sync: &mut Pendin
     let outline = |corners: [Pos2; 4]| {
         painter.add(egui::Shape::closed_line(corners.to_vec(), Stroke::new(UV_TILE_OUTLINE_WIDTH, Color32::from_white_alpha(UV_TILE_OUTLINE_ALPHA))));
     };
-    let quad = |u0: f32, v0: f32, u1: f32, v1: f32| [to_screen(u0, v0), to_screen(u1, v0), to_screen(u1, v1), to_screen(u0, v1)];
+    let quad =
+        |u0: f32, v0: f32, u1: f32, v1: f32| [view_map.to_screen(u0, v0), view_map.to_screen(u1, v0), view_map.to_screen(u1, v1), view_map.to_screen(u0, v1)];
     let tile_grid = set.and_then(|texture_set| Some((texture_set, texture_set.tile_grid()?)));
     match tile_grid {
         Some((texture_set, grid)) => {
             // Show UV axes and tile numbers across the view and outline tiles painted by the set
             crate::uv_tile_grid::draw(&painter, view_map, texture_set, grid, app.ui.uv_tile_info, tokens.viewport_text);
-            for (udim, (block_x, block_y)) in texture_set.uv_tiles.iter().filter_map(|udim| Some((*udim, grid.block(*udim)?))) {
-                // A tile smaller than its block fills the block's top-left corner
+            for (block_x, block_y) in texture_set.uv_tiles.iter().filter_map(|udim| grid.block(*udim)) {
                 let (u0, v0) = (block_x as f32 / grid.cols as f32, block_y as f32 / grid.rows as f32);
-                let tile_scale = texture_set.tile_scale(udim);
-                outline(quad(u0, v0, u0 + tile_scale / grid.cols as f32, v0 + tile_scale / grid.rows as f32));
+                outline(quad(u0, v0, u0 + 1.0 / grid.cols as f32, v0 + 1.0 / grid.rows as f32));
             }
         }
         None => {
@@ -2695,9 +2703,9 @@ fn view_2d(app: &mut TextureCraftApp, ui: &mut Ui, rect: Rect, sync: &mut Pendin
     }
 
     if app.ui.mode == crate::state::Mode::Baking {
-        bake_paint_overlay(app, ui, &painter, &to_screen);
+        bake_paint_overlay(app, ui, &painter, &layout, &|u, v| view_map.to_screen(u, v));
         if bake_paint_on && let Some(hover) = response.hover_pos() {
-            let radius = (to_screen(app.ui.bake_paint_brush.radius, 0.0) - to_screen(0.0, 0.0)).length().max(BAKE_PAINT_CURSOR_MIN_RADIUS);
+            let radius = (view_map.to_screen(app.ui.bake_paint_brush.radius, 0.0) - view_map.to_screen(0.0, 0.0)).length().max(BAKE_PAINT_CURSOR_MIN_RADIUS);
             painter.circle_stroke(hover, radius, Stroke::new(BAKE_PAINT_CURSOR_STROKE, Color32::from_white_alpha(BAKE_PAINT_CURSOR_ALPHA)));
         }
     }
@@ -2721,8 +2729,9 @@ fn view_2d(app: &mut TextureCraftApp, ui: &mut Ui, rect: Rect, sync: &mut Pendin
         && !crate::nav_buttons::covers(app, rect, crate::nav_buttons::NavView::Uv, cursor_center)
     {
         // Match the pressure-scaled radius used by continue_stroke_uv
-        let radius_points =
-            (to_screen(app.session.tool.brush.uv_stamp_radius(pen_pressure(ui)), 0.0) - to_screen(0.0, 0.0)).length().max(BRUSH_CURSOR_MIN_RADIUS_POINTS);
+        let radius_points = (view_map.to_screen(app.session.tool.brush.uv_stamp_radius(pen_pressure(ui)), 0.0) - view_map.to_screen(0.0, 0.0))
+            .length()
+            .max(BRUSH_CURSOR_MIN_RADIUS_POINTS);
         if pointer_in_view {
             ui.ctx().set_cursor_icon(egui::CursorIcon::None);
         }
@@ -2861,8 +2870,15 @@ fn bake_paint_input(app: &mut TextureCraftApp, ui: &Ui, resp: &egui::Response, t
 }
 
 /// The skew map as a translucent orange layer over the UV square from `top_left` to `bottom_right`.
-fn bake_paint_overlay(app: &TextureCraftApp, ui: &Ui, painter: &egui::Painter, to_screen: &dyn Fn(f32, f32) -> egui::Pos2) {
+fn bake_paint_overlay(
+    app: &TextureCraftApp,
+    ui: &Ui,
+    painter: &egui::Painter,
+    layout: &texturecraft_engine::core::BlockScales,
+    to_screen: &dyn Fn(f32, f32) -> egui::Pos2,
+) {
     let Some(k) = app.session.doc.bake_paint.get(&(app.session.ts(), app.ui.bake_paint_brush.target)).filter(|k| k.values.len() > 1) else { return };
+
     let key = (app.session.revision, std::sync::Arc::as_ptr(k) as usize);
     let id = ui.scope_id().with("bake_paint_overlay_texture");
     let cached: Option<((u64, usize), egui::TextureHandle)> = ui.data(|d| d.get_temp(id));
@@ -2889,10 +2905,28 @@ fn bake_paint_overlay(app: &TextureCraftApp, ui: &Ui, painter: &egui::Painter, t
         }
     };
     let mut mesh = egui::Mesh::with_texture(tex.id());
-    for (u, v) in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
-        mesh.vertices.push(egui::epaint::Vertex { pos: to_screen(u, v), uv: pos2(u, v), color: Color32::WHITE });
+    let mut tile = |x: f32, y: f32, width: f32, height: f32, scale: f32| {
+        let start = mesh.vertices.len() as u32;
+        for (du, dv) in [(0.0, 0.0), (width, 0.0), (width, height), (0.0, height)] {
+            mesh.vertices.push(egui::epaint::Vertex { pos: to_screen(x + du, y + dv), uv: pos2(x + du * scale, y + dv * scale), color: Color32::WHITE });
+        }
+        mesh.indices.extend([0, 1, 2, 0, 2, 3].map(|i| i + start));
+    };
+    let (block_texels, _, scales) = layout.layout();
+    if !scales.is_empty()
+        && let Some(set) = app.session.doc.project.texture_sets.get(app.session.ts())
+        && let Some(grid) = set.tile_grid()
+    {
+        let (width, height) = (1.0 / grid.cols as f32, 1.0 / grid.rows as f32);
+        for &udim in &set.uv_tiles {
+            if let Some((x, y)) = grid.block(udim) {
+                let scale = layout.at(x * block_texels, y * block_texels);
+                tile(x as f32 * width, y as f32 * height, width, height, scale);
+            }
+        }
+    } else {
+        tile(0.0, 0.0, 1.0, 1.0, 1.0);
     }
-    mesh.indices.extend([0, 1, 2, 0, 2, 3]);
     painter.add(egui::Shape::mesh(mesh));
 }
 
@@ -3034,6 +3068,9 @@ mod tests {
         set.uv_tiles = vec![1001, 1002, 1011];
         let size = egui::vec2(800.0, 600.0);
         let (zoom, pan) = framed_tile_view(&set, size);
+
+        set.tile_resolutions.insert(1002, 256);
+        assert_eq!(framed_tile_view(&set, size), (zoom, pan));
 
         // Tile 1001 is the lower-left block of a 2 x 2 atlas
         assert!((zoom - 2.0).abs() < 1e-4, "{zoom}");

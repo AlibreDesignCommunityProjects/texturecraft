@@ -213,6 +213,36 @@ fn switching_relative_to_bounding_box_converts_the_cage_distances() {
 }
 
 #[test]
+fn the_largest_relative_cage_survives_a_round_trip_through_scene_units() {
+    // This side length rounds the converted endpoint up when divided back
+    let mut session = Session::new_project("Cage", primitives::plane(13.0, 1), "builtin:plane", None, 128).unwrap();
+    let limit = session.bake_distance_limits().cage(true);
+    let start = json!({"patch": {"cage": {"relative_to_bounding_box": true, "max_frontal": limit, "max_rear": limit}}});
+    execute(&mut session, "bake.settings", &start).unwrap();
+    let before = cage(&session);
+
+    for relative in [false, true] {
+        execute(&mut session, "bake.settings", &json!({"patch": {"cage": {"relative_to_bounding_box": relative}}})).unwrap();
+    }
+
+    assert_eq!(cage(&session), before);
+}
+
+#[test]
+fn a_cage_unit_switch_cannot_silently_shorten_the_cage() {
+    let mut session = session_with_longest_side(0.5);
+    execute(&mut session, "bake.settings", &json!({"ts": 0, "patch": {"cage": {"max_frontal": 0.04}}})).unwrap();
+    let before = cage(&session);
+    let history = session.history_labels();
+
+    let incompatible = execute(&mut session, "bake.settings", &json!({"ts": 0, "patch": {"cage": {"relative_to_bounding_box": true}}}));
+
+    assert!(incompatible.unwrap_err().to_string().contains("frontal distance"), "the request identifies the distance that cannot fit");
+    assert_eq!(cage(&session), before);
+    assert_eq!(session.history_labels(), history);
+}
+
+#[test]
 fn a_kept_cage_distance_is_checked_again_when_its_unit_changes() {
     let mut session = session_with_longest_side(180.0);
     execute(&mut session, "bake.settings", &json!({"ts": 0, "maxFrontal": 5.0})).unwrap();

@@ -778,12 +778,15 @@ fn convert_cage_distances_after_mode_change(before: &BakeSettings, after: &mut B
         return;
     }
 
+    // Dividing the rounded scene endpoint back can overshoot the relative limit by one ULP
+    let relative_limit = limits.cage(true);
+    let scene_endpoint = limits.convert(relative_limit, false);
     for (key, flat_key, previous, distance) in [
         ("max_frontal", "maxFrontal", before.cage.max_frontal, &mut after.cage.max_frontal),
         ("max_rear", "maxRear", before.cage.max_rear, &mut after.cage.max_rear),
     ] {
         if params["patch"]["cage"].get(key).is_none() && params.get(flat_key).is_none() {
-            *distance = limits.convert(previous, relative).min(limits.cage(relative));
+            *distance = if relative && previous == scene_endpoint { relative_limit } else { limits.convert(previous, relative) };
         }
     }
 }

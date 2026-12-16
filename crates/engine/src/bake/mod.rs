@@ -25,6 +25,8 @@ mod paint_command;
 mod painted_region;
 #[cfg(not(target_arch = "wasm32"))]
 mod prepared_cache;
+#[cfg(not(target_arch = "wasm32"))]
+mod prepared_cache_suppression;
 mod preserve_tiles;
 mod streamed_bake;
 mod streamed_map;
@@ -49,7 +51,7 @@ pub use mesh_map_command::{install_gpu_tracer, meshes_json, set_gpu_raytracing, 
 pub use model_patch::settings_patch;
 pub use painted_region::PaintedRegion;
 #[cfg(not(target_arch = "wasm32"))]
-pub use prepared_cache::set_prepared_cache;
+pub use prepared_cache::{set_prepared_cache, without_prepared_cache};
 pub use streamed_bake::StreamedBake;
 pub use streamed_map::StreamedMap;
 pub use texturecraft_bake::*;

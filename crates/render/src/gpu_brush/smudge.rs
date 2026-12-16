@@ -803,7 +803,16 @@ mod tests {
             } else {
                 let stamps: Vec<UvStamp> = centers
                     .iter()
-                    .map(|(center, source)| UvStamp { center: *center, radius: 0.04, angle: 0.0, flow: 0.9, hardness: 0.6, seed: 0, source: *source })
+                    .map(|(center, source)| UvStamp {
+                        clip: None,
+                        center: *center,
+                        radius: 0.04,
+                        angle: 0.0,
+                        flow: 0.9,
+                        hardness: 0.6,
+                        seed: 0,
+                        source: *source,
+                    })
                     .collect();
                 for batch in stamps.chunks(stamps.len() / 2 + 1) {
                     rasterize_uv(&mut cpu, &uv, shape, batch);
@@ -898,7 +907,7 @@ mod tests {
                 .flat_map(|center| {
                     sources.iter().map(move |source| {
                         let center = if *source == copy(-1.0) { Vec2::new(1.0 - center.x, center.y) } else { *center };
-                        UvStamp { center, radius: 0.05, angle: 0.0, flow: 0.9, hardness: 0.6, seed: 0, source: *source }
+                        UvStamp { clip: None, center, radius: 0.05, angle: 0.0, flow: 0.9, hardness: 0.6, seed: 0, source: *source }
                     })
                 })
                 .collect();
