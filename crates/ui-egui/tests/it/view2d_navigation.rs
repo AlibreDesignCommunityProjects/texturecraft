@@ -238,12 +238,9 @@ fn frame_shortcut_preserves_the_other_view_and_the_menu_frames_both() {
         let uv = h.ctx.read_response(view_2d_id()).unwrap().rect;
         let panel = egui::pos2(WINDOW.x - 40.0, model.center().y);
         assert!(!model.contains(panel) && !uv.contains(panel));
-        for (at, menu, frame_model, frame_uv) in [
-            (panel, false, true, true),
-            (model.center(), true, true, true),
-            (model.center(), false, true, false),
-            (uv.center(), false, false, true),
-        ] {
+        for (at, menu, frame_model, frame_uv) in
+            [(panel, false, true, true), (model.center(), true, true, true), (model.center(), false, true, false), (uv.center(), false, false, true)]
+        {
             let app = h.state_mut();
             app.session.camera.distance = 42.0;
             (app.ui.uv_zoom, app.ui.uv_pan, app.ui.uv_rotation) = (7.0, [0.4, -0.3], 1.1);
