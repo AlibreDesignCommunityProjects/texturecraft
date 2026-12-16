@@ -1162,6 +1162,8 @@ pub(crate) mod tests {
     #[test]
     #[ignore = "requires an offscreen GPU adapter and TC_UI_SNAPSHOTS"]
     fn frame_gizmo_snapshots() {
+        use crate::round_gizmo::{RoundGizmo, RoundGrab};
+
         let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(directory) = std::env::var_os("TC_UI_SNAPSHOTS").map(std::path::PathBuf::from) else { return };
 
@@ -1182,11 +1184,13 @@ pub(crate) mod tests {
         show_handles(&mut harness, GizmoMode::Scale);
         harness.run_steps(4);
         let planar = gizmo(&harness);
+        assert_eq!(planar.grab(planar.sides[1]), Some(FrameGrab::Side(1)));
         harness.hover_at(planar.sides[1]);
         harness.run_steps(4);
         harness.render().unwrap().save(directory.join("move-planar-side-hover.png")).unwrap();
 
         // Move on model held down and dragged into the 3D view: the button stays lit and the frame follows
+        let before = projection(&harness, layer);
         let button = harness.get_by_label("Move on model").rect().center();
         harness.event(egui::Event::PointerMoved(button));
         harness.event(egui::Event::PointerButton { pos: button, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
@@ -1196,6 +1200,7 @@ pub(crate) mod tests {
             harness.run_steps(1);
         }
         harness.run_steps(3);
+        assert_ne!(projection(&harness, layer), before);
         harness.render().unwrap().save(directory.join("move-planar-held.png")).unwrap();
         harness.event(egui::Event::PointerButton {
             pos: button + vec2(-240.0, 60.0),
@@ -1210,7 +1215,9 @@ pub(crate) mod tests {
         let pulled = json!([[-0.35, 0.3], [0.4, 0.42], [0.42, -0.4], [-0.3, -0.32]]);
         harness.state_mut().run("layer.fill.projection", json!({"layer": layer.0, "warpCorners": pulled, "projectionDepth": 1})).unwrap();
         harness.run_steps(4);
-        harness.hover_at(gizmo(&harness).corners[1]);
+        let warp = gizmo(&harness);
+        assert_eq!(warp.grab(warp.corners[1]), Some(FrameGrab::Corner(1)));
+        harness.hover_at(warp.corners[1]);
         harness.run_steps(4);
         harness.render().unwrap().save(directory.join("move-warp-corner-hover.png")).unwrap();
 
@@ -1229,6 +1236,7 @@ pub(crate) mod tests {
             harness.run_steps(1);
         }
         harness.run_steps(3);
+        assert_eq!(dragging::<FrameGizmo>(&harness.ctx).unwrap().grab, FrameGrab::Side(0));
         harness.render().unwrap().save(directory.join("sync-planar-mid-drag.png")).unwrap();
         harness.event(egui::Event::PointerButton { pos: to, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
         harness.run_steps(2);
@@ -1248,6 +1256,7 @@ pub(crate) mod tests {
             harness.run_steps(1);
         }
         harness.run_steps(3);
+        assert_eq!(dragging::<RoundGizmo>(&harness.ctx).unwrap().grab, RoundGrab::Size([true; 3]));
         harness.render().unwrap().save(directory.join("sync-sphere-mid-drag.png")).unwrap();
 
         // Show the sphere size dot and cylinder height arrow on selected round projectors
@@ -1258,11 +1267,12 @@ pub(crate) mod tests {
             harness.run_steps(4);
             let round = crate::round_gizmo::RoundGizmo::of(harness.state(), harness.state().viewport_rect).unwrap();
             let size_at = |axes: [bool; 3]| round.sizes.iter().find(|size| size.axes == axes).expect("the size handle").at;
-            let hover = match kind {
-                "triplanar" => round.rings[2][crate::round_gizmo::CIRCLE_POINTS / 8],
-                "spherical" => size_at([true; 3]),
-                _ => size_at([false, true, false]),
+            let (hover, grab) = match kind {
+                "triplanar" => (round.rings[2][crate::round_gizmo::CIRCLE_POINTS / 8], RoundGrab::Ring(2)),
+                "spherical" => (size_at([true; 3]), RoundGrab::Size([true; 3])),
+                _ => (size_at([false, true, false]), RoundGrab::Size([false, true, false])),
             };
+            assert_eq!(round.grab(hover), Some(grab));
             harness.hover_at(hover);
             harness.run_steps(4);
             harness.render().unwrap().save(directory.join(format!("move-{kind}.png"))).unwrap();
