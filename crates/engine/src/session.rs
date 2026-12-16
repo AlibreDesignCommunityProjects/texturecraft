@@ -1201,7 +1201,7 @@ impl Session {
 
         if changed.contains(&self.ts())
             && let (Some(old), Some(new)) = (before.texture_sets.get(self.ts()), self.doc.project.texture_sets.get(self.ts()))
-            && old.uv_tiles == new.uv_tiles && old.tile_resolutions != new.tile_resolutions
+            && old.uv_tiles == new.uv_tiles && uv_layout(old) != uv_layout(new)
         {
             let (old, new) = (old.block_scales(), new.block_scales());
             let remap = |uv| new.atlas_uv(old.view_uv(uv, uv));

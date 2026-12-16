@@ -30,7 +30,7 @@ impl Session {
         let to_tile = |pixel: Vec2| ((pixel.x as u32).min(w - 1) / TILE, (pixel.y as u32).min(h - 1) / TILE);
         let brush = self.stroke.as_ref().filter(|s| s.ts == ts && s.target.is_some()).and_then(|s| {
             let uv = match &s.uv {
-                Some(progress) => progress.last?,
+                Some(progress) => Vec2::from_array(cache.composite.block_scales.atlas_uv(progress.last?.to_array())),
                 None => {
                     let hit = s.stroke.last_hit()?;
                     (hit.material == self.doc.project.texture_sets.get(ts)?.material).then_some(hit.uv)?
@@ -48,6 +48,27 @@ impl Session {
                 return None;
             }
 
+            let layout = &cache.composite.block_scales;
+            let (block, _, scales) = layout.layout();
+            let (lo, hi) = if scales.is_empty() {
+                (lo, hi)
+            } else {
+                // A zoomed view can cross several blocks with different scale factors.
+                let side = Vec2::splat(block as f32) / size;
+                let first = (lo / side).floor().as_uvec2();
+                let last = (hi / side).ceil().as_uvec2();
+                let mut low = Vec2::ONE;
+                let mut high = Vec2::ZERO;
+                for y in first.y..last.y {
+                    for x in first.x..last.x {
+                        let origin = Vec2::new(x as f32, y as f32) * side;
+                        let scale = layout.at(x * block, y * block);
+                        low = low.min(origin + (lo.max(origin) - origin) * scale);
+                        high = high.max(origin + (hi.min(origin + side) - origin) * scale);
+                    }
+                }
+                (low, high)
+            };
             let bounds = (to_tile(lo * size), to_tile((hi * size).ceil() - Vec2::ONE));
 
             // A view of the entire atlas benefits from the usual block ordering

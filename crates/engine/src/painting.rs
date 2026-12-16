@@ -688,7 +688,8 @@ impl Session {
             .flatten();
         let layout = &cache.composite.block_scales;
         let to_view = |point: Vec2| Vec2::from_array(layout.view_uv(point.to_array(), point.to_array()));
-        let _ = progress.sample(settings, to_view(uv), pressure, |batch| {
+        let height_over_width = if layout.layout().2.is_empty() { 1.0 } else { cache.size.1 as f32 / cache.size.0 as f32 };
+        let _ = progress.sample(settings, to_view(uv), pressure, height_over_width, |batch| {
             record_uv_dabs(&mut active.replay, batch);
             if let Some(mirror) = &mirror {
                 let originals = batch.len();

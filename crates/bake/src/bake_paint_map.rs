@@ -78,14 +78,15 @@ impl BakePaintMap {
                 }
             }
         };
-        let step = (radius * DAB_SPACING_PER_RADIUS).max(MIN_DAB_SPACING);
+        let step = (radius * DAB_SPACING_PER_RADIUS).max(MIN_DAB_SPACING) * aspect.min(1.0);
+        let reach = f64::from(radius) * f64::from(aspect.max(1.0));
         for (i, p) in points.iter().enumerate() {
             match i.checked_sub(1).and_then(|j| points.get(j)) {
                 Some(prev) => {
                     // Only dabs that can reach the map are visited, so a stroke far off it costs nothing
                     let (from, delta) = (prev.as_dvec2(), p.as_dvec2() - prev.as_dvec2());
                     let dabs = (delta.length() / f64::from(step)).ceil().max(1.0);
-                    let Some((enter, leave)) = segment_within_reach(from, delta, f64::from(radius)) else { continue };
+                    let Some((enter, leave)) = segment_within_reach(from, delta, reach) else { continue };
                     if dabs <= EXACT_DAB_INDEX {
                         let first = (enter * dabs).ceil().max(1.0) as u64;
                         let last = (leave * dabs).floor().min(dabs) as u64;
@@ -99,7 +100,7 @@ impl BakePaintMap {
                     }
 
                     // Resample only the reachable segment when distant dab indices lose precision
-                    let (low, high) = (-f64::from(radius), 1.0 + f64::from(radius));
+                    let (low, high) = (-reach, 1.0 + reach);
                     let to = p.as_dvec2();
 
                     // The dominant axis keeps each centre on the reach square

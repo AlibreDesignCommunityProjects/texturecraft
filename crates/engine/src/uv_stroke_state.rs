@@ -33,12 +33,13 @@ impl UvStrokeState {
         settings: &BrushSettings,
         uv: Vec2,
         pressure: f32,
+        height_over_width: f32,
         mut consume: impl FnMut(&mut Vec<UvStamp>) -> Result<(), E>,
     ) -> Result<(), E> {
         let radius = settings.uv_stamp_radius(pressure);
         let step = stamp_step(settings, radius);
         let angle = match self.last {
-            Some(previous) if settings.follow_path && uv != previous => settings.angle + (previous.y - uv.y).atan2(uv.x - previous.x).to_degrees() - 90.0,
+            Some(previous) if settings.follow_path && uv != previous => settings.angle + ((previous.y - uv.y) * height_over_width).atan2(uv.x - previous.x).to_degrees() - 90.0,
             _ => settings.angle,
         };
         let (start, segment, mut distance) = match self.last.replace(uv) {
@@ -46,7 +47,7 @@ impl UvStrokeState {
             // Pressure can shrink the step below the carry from the preceding sample
             Some(previous) => (previous, uv - previous, (step - self.carry).max(0.0)),
         };
-        let length = segment.length();
+        let length = Vec2::new(segment.x, segment.y * height_over_width).length();
         let mut batch = Vec::new();
         let mut stamped = 0;
         let mut stalled = false;
@@ -116,7 +117,7 @@ mod tests {
         let end = Vec2::new(3.0, 0.0);
         let mut state = UvStrokeState::default();
         state
-            .sample(&settings, Vec2::ZERO, 1.0, |batch| {
+            .sample(&settings, Vec2::ZERO, 1.0, 1.0, |batch| {
                 batch.clear();
                 Ok::<_, ()>(())
             })
@@ -124,7 +125,7 @@ mod tests {
 
         let (mut count, mut last_x) = (0usize, 0.0f32);
         state
-            .sample(&settings, end, 1.0, |batch| {
+            .sample(&settings, end, 1.0, 1.0, |batch| {
                 count += batch.len();
                 last_x = batch.last().map_or(last_x, |stamp| stamp.center.x);
                 Ok::<_, ()>(())
@@ -139,10 +140,10 @@ mod tests {
     fn a_consumer_error_stops_sampling_the_rest_of_a_long_segment() {
         let settings = BrushSettings { size: 0.0, ..BrushSettings::default() };
         let mut stroke = UvStrokeState::default();
-        stroke.sample(&settings, Vec2::ZERO, 1.0, |_| Ok::<_, ()>(())).unwrap();
+        stroke.sample(&settings, Vec2::ZERO, 1.0, 1.0, |_| Ok::<_, ()>(())).unwrap();
         let mut batches = 0;
 
-        let result = stroke.sample(&settings, Vec2::new(3.0, 0.0), 1.0, |_| {
+        let result = stroke.sample(&settings, Vec2::new(3.0, 0.0), 1.0, 1.0, |_| {
             batches += 1;
             Err("aborted")
         });

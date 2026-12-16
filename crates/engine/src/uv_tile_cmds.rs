@@ -153,7 +153,7 @@ pub(crate) fn relayout(doc: &mut Document, ts: usize, old: &TextureSet, log: &mu
     remap_bake_paint(doc, ts, old, &new, &map)?;
 
     // Path handles live in the same packed coordinates as their rasterized preview.
-    if old.uv_tiles == new.uv_tiles && old.tile_resolutions != new.tile_resolutions {
+    if old.uv_tiles == new.uv_tiles && crate::session::uv_layout(old) != crate::session::uv_layout(&new) {
         let (before, after) = (old.block_scales(), new.block_scales());
         for (id, _) in doc.project.walk(ts) {
             let Some(layer) = doc.project.layers.get_mut(&id) else { continue };
@@ -372,6 +372,10 @@ mod tests {
         };
         assert_eq!(first(&s), [0.75, 0.5, 0.0]);
         execute(&mut s, "textureSet.tile.resolution", &json!({"tile": 1002, "resolution": 128})).unwrap();
+        assert_eq!(first(&s), [0.625, 0.25, 0.0]);
+        execute(&mut s, "textureSet.resolution", &json!({"resolution": 512})).unwrap();
+        assert_eq!(first(&s), [0.5625, 0.125, 0.0]);
+        s.undo().unwrap();
         assert_eq!(first(&s), [0.625, 0.25, 0.0]);
         s.undo().unwrap();
         assert_eq!(first(&s), [0.75, 0.5, 0.0]);
