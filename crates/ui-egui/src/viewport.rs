@@ -2621,7 +2621,8 @@ fn view_2d(app: &mut TextureCraftApp, ui: &mut Ui, rect: Rect, sync: &mut Pendin
     let outline = |corners: [Pos2; 4]| {
         painter.add(egui::Shape::closed_line(corners.to_vec(), Stroke::new(UV_TILE_OUTLINE_WIDTH, Color32::from_white_alpha(UV_TILE_OUTLINE_ALPHA))));
     };
-    let quad = |u0: f32, v0: f32, u1: f32, v1: f32| [view_map.to_screen(u0, v0), view_map.to_screen(u1, v0), view_map.to_screen(u1, v1), view_map.to_screen(u0, v1)];
+    let quad =
+        |u0: f32, v0: f32, u1: f32, v1: f32| [view_map.to_screen(u0, v0), view_map.to_screen(u1, v0), view_map.to_screen(u1, v1), view_map.to_screen(u0, v1)];
     let tile_grid = set.and_then(|texture_set| Some((texture_set, texture_set.tile_grid()?)));
     match tile_grid {
         Some((texture_set, grid)) => {
@@ -2687,8 +2688,9 @@ fn view_2d(app: &mut TextureCraftApp, ui: &mut Ui, rect: Rect, sync: &mut Pendin
         && !crate::nav_buttons::covers(app, rect, crate::nav_buttons::NavView::Uv, cursor_center)
     {
         // Match the pressure-scaled radius used by continue_stroke_uv
-        let radius_points =
-            (view_map.to_screen(app.session.tool.brush.uv_stamp_radius(pen_pressure(ui)), 0.0) - view_map.to_screen(0.0, 0.0)).length().max(BRUSH_CURSOR_MIN_RADIUS_POINTS);
+        let radius_points = (view_map.to_screen(app.session.tool.brush.uv_stamp_radius(pen_pressure(ui)), 0.0) - view_map.to_screen(0.0, 0.0))
+            .length()
+            .max(BRUSH_CURSOR_MIN_RADIUS_POINTS);
         if pointer_in_view {
             ui.ctx().set_cursor_icon(egui::CursorIcon::None);
         }

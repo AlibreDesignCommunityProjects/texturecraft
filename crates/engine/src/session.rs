@@ -886,10 +886,12 @@ impl Session {
             return None;
         }
 
-        let mut vertices: Vec<_> = (0..self.mesh.positions.len()).map(|i| {
-            let uv = self.mesh.uvs.get(i).copied().unwrap_or_default();
-            [uv.x, uv.y, uv.x, uv.y]
-        }).collect();
+        let mut vertices: Vec<_> = (0..self.mesh.positions.len())
+            .map(|i| {
+                let uv = self.mesh.uvs.get(i).copied().unwrap_or_default();
+                [uv.x, uv.y, uv.x, uv.y]
+            })
+            .collect();
         let mut done = BTreeSet::new();
         for set in sets {
             let Some(grid) = set.tile_grid() else { continue };

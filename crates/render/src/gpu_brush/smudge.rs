@@ -803,7 +803,16 @@ mod tests {
             } else {
                 let stamps: Vec<UvStamp> = centers
                     .iter()
-                    .map(|(center, source)| UvStamp { clip: None, center: *center, radius: 0.04, angle: 0.0, flow: 0.9, hardness: 0.6, seed: 0, source: *source })
+                    .map(|(center, source)| UvStamp {
+                        clip: None,
+                        center: *center,
+                        radius: 0.04,
+                        angle: 0.0,
+                        flow: 0.9,
+                        hardness: 0.6,
+                        seed: 0,
+                        source: *source,
+                    })
                     .collect();
                 for batch in stamps.chunks(stamps.len() / 2 + 1) {
                     rasterize_uv(&mut cpu, &uv, shape, batch);

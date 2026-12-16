@@ -79,11 +79,7 @@ impl UvStrokeState {
 
 /// Interpolate in the full 2D grid, then rasterize the part of each dab inside each
 /// touched tile at that tile's resolution. Limit the expanded batches even for large brushes.
-pub(crate) fn paint_tiles<E>(
-    layout: &texturecraft_core::BlockScales,
-    stamps: &[UvStamp],
-    mut paint: impl FnMut(&[UvStamp]) -> Result<(), E>,
-) -> Result<(), E> {
+pub(crate) fn paint_tiles<E>(layout: &texturecraft_core::BlockScales, stamps: &[UvStamp], mut paint: impl FnMut(&[UvStamp]) -> Result<(), E>) -> Result<(), E> {
     let (block, cols, scales) = layout.layout();
     if scales.is_empty() {
         return paint(stamps);
