@@ -93,12 +93,17 @@ fn material_blend_survives_reenabling_metallic_and_the_export_weight() {
 
 #[test]
 fn material_blend_rejects_invalid_materials_and_active_strokes_before_adding_channels() {
-    let mut s = Session::new_project("Whole material", primitives::builtin("sphere").unwrap(), "builtin:sphere", None, 128).unwrap();
+    let mut s = session();
     let before = s.doc.project.clone();
     for invalid in [json!({"base": "missing", "overlay": "copper"}), json!({"base": "steel", "overlay": "steel_painted_worn"})] {
         assert!(execute(&mut s, "material.blend", &invalid).is_err());
     }
     s.update();
+    execute(&mut s, "viewport.quickMask", &json!({"enabled": true})).unwrap();
+    execute(&mut s, "viewport.quickMask.edit", &Value::Null).unwrap();
+    assert!(execute(&mut s, "material.blend", &json!({"base": "steel", "overlay": "copper"})).is_err());
+    execute(&mut s, "viewport.quickMask.edit", &Value::Null).unwrap();
+    execute(&mut s, "viewport.quickMask", &json!({"enabled": false})).unwrap();
     s.begin_stroke_uv([0.5, 0.5].into(), 1.0).unwrap();
     assert!(execute(&mut s, "material.blend", &json!({"base": "steel", "overlay": "copper"})).is_err());
     assert!(s.stroke_active());

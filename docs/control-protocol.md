@@ -981,6 +981,10 @@ Paint white there to reveal the overlay, gray for a mix or black for the base. F
 Separate maps writes the resulting weight as a grayscale image. The two layers cover any previous Blending mask output
 while visible. The underlying layers stay in the stack.
 
+Both layers use the channels needed by the original pair. If you change a material effect later and its recipe uses
+another channel, enable that channel on the texture set and both layers too. For example, a switch from Copper
+to Copper Hammered can add Height.
+
 ## Folders, effect blending and masks
 
 - `folder.contents.set {layer?, scale?, rotation?}` lays a Scale (multiplying every fill's tiling inside)

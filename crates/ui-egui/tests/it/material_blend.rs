@@ -3,7 +3,7 @@
 use egui::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use texturecraft_engine::{StackTarget, core::Channel};
+use texturecraft_engine::{StackTarget, core::{Channel, EffectKind}};
 use texturecraft_ui_egui::{TextureCraftApp, docking::Panel};
 
 #[test]
@@ -29,6 +29,6 @@ fn material_blend_in_settings_selects_the_overlay_mask() {
     let overlay = s.doc.project.layer(s.selected_layer().unwrap()).unwrap();
     assert_eq!(s.target, StackTarget::Mask);
     assert!(s.doc.project.texture_sets[s.ts()].has_channel(Channel::BlendingMask));
-    assert!(overlay.content_effects.iter().any(|effect| effect.name == "Brass"));
+    assert!(matches!(&overlay.content_effects[0].kind, EffectKind::Material(fill) if fill.material.as_deref() == Some("brass")));
     assert!(h.query_by_label("Add material layers").is_none());
 }

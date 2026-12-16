@@ -54,9 +54,7 @@ fn blend_layer(project: &mut Project, ts: usize, channels: &[Channel], material:
     }
 
     surface.material = Some(material.id.to_owned());
-    let mut effect = Effect::new(project.alloc_id(), EffectKind::Material(surface));
-    effect.name = material.label.to_owned();
-    layer.content_effects.push(effect);
+    layer.content_effects.push(Effect::new(project.alloc_id(), EffectKind::Material(surface)));
     Ok(project.insert_layer(ts, layer, None, false)?)
 }
 
