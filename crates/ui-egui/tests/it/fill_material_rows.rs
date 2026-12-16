@@ -75,6 +75,63 @@ fn click_in_slot(harness: &mut Harness<'_, TextureCraftApp>, slot: &str, role: R
 }
 
 #[test]
+fn fill_channel_controls_second_alt_click_enables_all_in_one_step() {
+    let (mut h, layer) = app_with_fill(json!({"roughness": 0.3}));
+    let all = h.state().session.doc.project.texture_sets[h.state().session.ts()].channel_list();
+    let before = source(&h, layer, Channel::Roughness);
+    let depth = undo_depth(&h);
+    let alt_metal = |h: &mut Harness<'_, TextureCraftApp>| {
+        let pos = h.get_by_role_and_label(Role::CheckBox, "Metal").rect().center();
+        let modifiers = egui::Modifiers::ALT;
+        h.event(egui::Event::ModifiersChanged(modifiers));
+        h.hover_at(pos);
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers });
+            h.run_steps(2);
+        }
+        h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+        h.run_steps(SETTLE_FRAMES);
+    };
+
+    alt_metal(&mut h);
+    let solo = h.state().session.doc.project.layers[&layer].channels.clone();
+    assert!(solo.len() == 1 && solo.contains_key(&Channel::Metallic));
+    alt_metal(&mut h);
+    let enabled = &h.state().session.doc.project.layers[&layer].channels;
+    assert!(all.iter().all(|ch| enabled.contains_key(ch)));
+    assert_eq!(source(&h, layer, Channel::Roughness), before);
+    assert_eq!(undo_depth(&h), depth + 2);
+    undo(&mut h);
+    assert_eq!(h.state().session.doc.project.layers[&layer].channels, solo);
+}
+
+#[test]
+fn fill_channel_controls_choose_which_channel_an_anchor_reads() {
+    let (mut h, lower) = app_with_fill(json!({}));
+    let anchor = h.state_mut().run("effect.add.anchor", json!({"layer": lower.0, "target": "content"})).unwrap()["effect"].as_u64().unwrap();
+    let layer = LayerId(h.state_mut().run("layer.add.fill", json!({})).unwrap()["layer"].as_u64().unwrap());
+    h.state_mut().run("layer.fill.set", json!({
+        "layer": layer.0, "channel": "baseColor", "solo": true, "anchor": anchor, "anchorChannel": "height",
+        "colors": [[0.0, 0.2, 0.0], [1.0, 0.0, 0.1]]
+    })).unwrap();
+    h.run_steps(SETTLE_FRAMES);
+    click(&mut h, Role::Tab, "Material");
+    let depth = undo_depth(&h);
+    let before = source(&h, layer, Channel::BaseColor);
+    click_below(&mut h, Role::ComboBox, "Height");
+    click(&mut h, Role::ListBoxOption, "Roughness");
+    let after = source(&h, layer, Channel::BaseColor);
+    assert!(matches!(&after, Source::Anchor { anchor: id, channel: Channel::Roughness, .. } if id.0 == anchor));
+    assert_eq!(after.ramp(), before.ramp());
+    assert_eq!(undo_depth(&h), depth + 1);
+    let reopened = texturecraft_engine::Session::from_project_bytes(&h.state().session.to_project_bytes().unwrap()).unwrap();
+    let LayerKind::Fill(fill) = &reopened.doc.project.layers[&layer].kind else { panic!("expected a fill") };
+    assert_eq!(fill.source(Channel::BaseColor), after);
+    undo(&mut h);
+    assert_eq!(source(&h, layer, Channel::BaseColor), before);
+}
+
+#[test]
 fn the_channel_strip_turns_a_channel_and_its_card_off_and_on() {
     let (mut harness, layer) = app_with_fill(json!({}));
     assert!(harness.query_by_role_and_label(Role::ComboBox, "Metallic").is_some(), "Metallic is on: its card shows");

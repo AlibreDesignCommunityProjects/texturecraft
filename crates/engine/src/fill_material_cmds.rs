@@ -14,7 +14,17 @@ use crate::{EngineError, Result, Session, cmd};
 const CMD: &str = "layer.fill.material";
 
 pub fn specs() -> Vec<CommandSpec> {
-    vec![cmd!(
+    vec![
+        cmd!(
+        "layer.fill.enableAll",
+        "Enable all fill channels",
+        [],
+        None,
+        "{layer? | effect?: content fill effect id} - enable all channels of the fill's texture set in one undo step",
+        has_layer,
+        enable_all
+    ),
+    cmd!(
         "layer.fill.material",
         "Set fill material",
         [],
@@ -25,6 +35,40 @@ pub fn specs() -> Vec<CommandSpec> {
     )]
 }
 
+/// As when enabling each channel in the strip, preserve existing values and fill missing sources with their defaults
+fn enable_all(session: &mut Session, params: &Value) -> Result<Value> {
+    const COMMAND: &str = "layer.fill.enableAll";
+    let target = fill_target(session, params, COMMAND)?;
+    let set = target_set(session, target, COMMAND)?;
+    let channels = session.doc.project.texture_set(set)?.channel_list();
+    let fill = fill_mut(session, target)?;
+    let complete = match target {
+        FillTarget::Layer(id) => {
+            let layer = session.doc.project.layer(id)?;
+            channels.iter().all(|ch| layer.channels.contains_key(ch))
+        }
+        FillTarget::Effect(_) => channels.iter().all(|ch| fill.sources.contains_key(ch)),
+        FillTarget::Mask(_) => return Err(bad(COMMAND, "a mask fill has no channels")),
+    };
+    if !complete {
+        session.edit("Enable all fill channels", |session| {
+            if let FillTarget::Layer(id) = target {
+                let layer = session.doc.project.layer_mut(id)?;
+                for channel in channels {
+                    layer.channels.entry(channel).or_default();
+                }
+            } else {
+                let fill = fill_mut(session, target)?;
+                for channel in channels {
+                    fill.sources.entry(channel).or_insert_with(|| Source::uniform_of(channel));
+                }
+            }
+            Ok(())
+        })?;
+    }
+    Ok(Value::Null)
+}
+
 /// The built-in materials a fill can hold whole: the plain ones (smart materials are folders of layers)
 pub fn whole_materials() -> impl Iterator<Item = &'static SmartMaterial> {
     MATERIALS.iter().filter(|material| !material.smart)
@@ -33,7 +77,7 @@ pub fn whole_materials() -> impl Iterator<Item = &'static SmartMaterial> {
 fn set_material(session: &mut Session, params: &Value) -> Result<Value> {
     let target = fill_target(session, params, CMD)?;
     let material = material_param(params)?;
-    let set = target_set(session, target)?;
+    let set = target_set(session, target, CMD)?;
     if holds(session, target, set, material)? {
         return Ok(Value::Null);
     }
@@ -127,14 +171,14 @@ fn holds(session: &Session, target: FillTarget, set: usize, material: Option<&Sm
 }
 
 /// The texture set the fill `target` paints in, whichever set is selected
-fn target_set(session: &Session, target: FillTarget) -> Result<usize> {
+fn target_set(session: &Session, target: FillTarget, cmd: &str) -> Result<usize> {
     let owner = match target {
         FillTarget::Layer(id) => id,
         FillTarget::Effect(id) | FillTarget::Mask(id) => {
-            session.doc.project.effect(id).map(|(owner, _)| owner).ok_or_else(|| bad(CMD, format!("no effect {}", id.0)))?
+            session.doc.project.effect(id).map(|(owner, _)| owner).ok_or_else(|| bad(cmd, format!("no effect {}", id.0)))?
         }
     };
-    session.doc.project.locate(owner).map(|(set, ..)| set).ok_or_else(|| bad(CMD, format!("layer {} is in no texture set", owner.0)))
+    session.doc.project.locate(owner).map(|(set, ..)| set).ok_or_else(|| bad(cmd, format!("layer {} is in no texture set", owner.0)))
 }
 
 /// The material's sources for the enabled channels. The recipe allocates layer IDs in `project`.

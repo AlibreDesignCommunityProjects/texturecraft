@@ -54,6 +54,13 @@ folder whose layers' blend modes go past a channel's range (an image would clip 
 source), in every texture set, as `layer.flatten` does, in one undo step, and replies `{layers}`;
 the source layer stays as it is.
 
+`layer.fill.enableAll {layer? | effect?}` enables every channel of a fill layer or content
+fill effect in its own texture set. As with individual toggles, layers retain their stored
+sources and missing effect sources use the channel defaults. In Properties, Alt+click
+isolates a channel. Alt+click the only enabled channel to enable all in one undo step.
+Use `layer.fill.set` with `channel`, `anchor` and `anchorChannel` to choose which channel
+of a content anchor feeds that slot. Mask anchors have just one grayscale output.
+
 `mask.export {layer?, path}` writes the layer's evaluated mask as a 16-bit grayscale PNG at the
 texture set's resolution: black where the mesh does not cover the texture, with the orientation
 of the exported textures (top row first). A UV-tiled set writes one file per tile, each at its
