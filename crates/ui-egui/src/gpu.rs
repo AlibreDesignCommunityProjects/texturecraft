@@ -4564,6 +4564,40 @@ pub(crate) mod tests {
         assert_eq!(link.preview_memory_budget_mb.load(Ordering::Relaxed), 512);
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn normal_mixing_rejects_late_overviews_after_a_change_and_undo() {
+        let mut s = session(false);
+        let baked = s.doc.baked.entry(0).or_default();
+        baked.resolution = 1;
+        baked.maps.insert(BakedMap::Normal, Arc::new(vec![0.8, 0.5, 0.9]));
+
+        // Deliver snapshots after the command without depending on worker timing.
+        let pending = |s: &Session| {
+            let (send, result) = std::sync::mpsc::channel();
+            let job = OverviewJob { ts: 0, result, cancel: Arc::default() };
+            (Some(job), send, s.overview_snapshot(0, 128).unwrap())
+        };
+        let (mut combined, send, snapshot) = pending(&s);
+        execute(&mut s, "textureSet.settings", &json!({"normalMixing":"replace"})).unwrap();
+        send.send(snapshot.render(None, None)).unwrap();
+        assert!(OverviewJob::take(&mut combined, &s).is_none(), "Combine must not seed Replace");
+
+        let (mut replaced, send, snapshot) = pending(&s);
+        s.undo().unwrap();
+        send.send(snapshot.render(None, None)).unwrap();
+        assert!(OverviewJob::take(&mut replaced, &s).is_none(), "Replace must not seed Combine after Undo");
+
+        let (mut current, send, snapshot) = pending(&s);
+        send.send(snapshot.render(None, None)).unwrap();
+        assert!(OverviewJob::take(&mut current, &s).is_some(), "current previews still seed the pending display");
+
+        let (mut running, _send, _) = pending(&s);
+        s.redo().unwrap();
+        assert!(OverviewJob::take(&mut running, &s).is_none());
+        assert!(running.is_none(), "an obsolete worker must not block current tile uploads");
+    }
+
     /// A removed set's running overview gives up the one overview slot for the remaining sets
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
