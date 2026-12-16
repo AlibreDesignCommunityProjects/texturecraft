@@ -125,12 +125,13 @@ pub(crate) fn collapsible(ui: &mut Ui, id: &str, title: &str, default_open: bool
     });
 }
 
-/// "Compute tangent space per fragment" (not available yet, so unticked and disabled).
+/// "Compute tangent space per fragment": shown ticked and disabled. The 3D view, the renderer and the
+/// bake all work the tangent space out per pixel, so a project cannot choose per vertex yet.
 pub(crate) fn tangent_space_row(ui: &mut Ui) {
     check_row(
         ui,
         Some(tr("Compute the tangent space of normal maps per pixel instead of per vertex")),
-        |ui| unavailable(ui.add_enabled(false, egui::Checkbox::new(&mut false, tr("Compute tangent space per fragment")))),
+        |ui| unavailable(ui.add_enabled(false, egui::Checkbox::new(&mut true, tr("Compute tangent space per fragment")))),
         |_| {},
     );
 }
