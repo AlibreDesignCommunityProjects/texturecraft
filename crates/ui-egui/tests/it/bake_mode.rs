@@ -91,6 +91,43 @@ fn mesh_map_edits_update_all_sets_without_copying_unedited_fields() {
 }
 
 #[test]
+fn the_curvature_checkbox_switches_to_relative_units_when_the_radius_is_large() {
+    use serde_json::json;
+    use texturecraft_engine::{execute, formats};
+
+    let mut harness = harness(Some(BakedMap::Curvature));
+    let session = &mut harness.state_mut().session;
+    let mut mesh = (*session.mesh).clone();
+    let (min, max) = mesh.bounds();
+    let scale = 180.0 / (max - min).max_element();
+    for position in &mut mesh.positions {
+        *position *= scale;
+    }
+
+    let bytes = formats::mesh_export::obj_bytes(&mesh, "larger").unwrap();
+    session.reimport_mesh(Some(formats::MeshFile { name: "larger.obj".into(), bytes, warnings: Vec::new() }), false).unwrap();
+    execute(
+        session,
+        "bake.settings",
+        &json!({"ts": "all", "patch": {"maps": {"curvature": {"parameters": {
+            "method": CurvatureMethod::Mesh, "mesh": {"relative_to_bounding_box": false, "sampling_radius": 50.0}
+        }}}}}),
+    )
+    .unwrap();
+    let expected = session.bake_distance_limits().sampling_radius(true);
+    harness.run_steps(3);
+    select_map(&mut harness, "Curvature");
+
+    click_checkbox(&mut harness, "Relative to Bounding Box");
+
+    for set in &harness.state().session.doc.project.texture_sets {
+        let mesh = set.bake.maps.curvature.parameters.mesh;
+        assert!(mesh.relative_to_bounding_box);
+        assert_eq!(mesh.sampling_radius, expected);
+    }
+}
+
+#[test]
 fn common_settings_edits_update_all_sets_and_keep_their_map_selection() {
     let mut harness = harness(Some(BakedMap::AmbientOcclusion));
     let session = &mut harness.state_mut().session;

@@ -24,27 +24,24 @@ pub(crate) fn failed_maps_line(app: &mut TextureCraftApp, ctx: &Context, viewpor
     let tokens = Tokens::get(ctx);
     let above = (viewport.bottom() - below.top()).max(0.0) + super::bake_checks::CARD_GAP;
     let shown = egui::Area::new(egui::Id::unique("bake_failed_maps")).constrain_to(viewport).anchor(Align2::CENTER_BOTTOM, vec2(0.0, -above)).show(ctx, |ui| {
+        ui.set_max_width(viewport.width());
         egui::Frame::popup(ui.style()).fill(tokens.panel).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                let (glyph, words) = line_colors(&tokens);
-                let font = egui::TextStyle::Body.resolve(ui.style());
-                let mut job = LayoutJob::default();
-                job.append(icon::WARNING_CIRCLE, 0.0, TextFormat::simple(font.clone(), glyph));
-                job.append(&format!("  {text}"), 0.0, TextFormat::simple(font, words));
-                let line = ui.label(job);
-                ui.ctx().accesskit_node_builder(line.id, |node| node.set_live(egui::accesskit::Live::Polite));
+            let (glyph, words) = line_colors(&tokens);
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            let mut job = LayoutJob::default();
+            job.append(icon::WARNING_CIRCLE, 0.0, TextFormat::simple(font.clone(), glyph));
+            job.append(&format!("  {text}"), 0.0, TextFormat::simple(font, words));
+            let line = ui.add(egui::Label::new(job).wrap());
+            ui.ctx().accesskit_node_builder(line.id, |node| node.set_live(egui::accesskit::Live::Polite));
 
-                // Room for the focus ring on both sides of the link
-                ui.add_space(FOCUS_OFFSET);
-                let link = ui.link(tr("Open the Baking Log"));
-                ui.add_space(FOCUS_OFFSET);
-                if link.has_focus() {
-                    paint_focus_outline(ui.painter(), link.rect.expand(FOCUS_OFFSET), tokens.text_strong);
-                }
-                if link.clicked() {
-                    app.ui.dock.focus(Panel::BakingLog);
-                }
-            });
+            let link = ui.link(tr("Open the Baking Log"));
+            if link.has_focus() {
+                paint_focus_outline(ui.painter(), link.rect.expand(FOCUS_OFFSET), tokens.text_strong);
+            }
+
+            if link.clicked() {
+                app.ui.dock.focus(Panel::BakingLog);
+            }
         });
     });
 
@@ -61,6 +58,7 @@ fn failed_text(app: &TextureCraftApp) -> Option<String> {
     let failed: Vec<_> = app.session.bake_log.maps.iter().filter(|row| matches!(row.state, BakeMapState::Failed(_))).collect();
     let first = failed.first()?;
     let mut sets: Vec<usize> = failed.iter().map(|row| row.texture_set).collect();
+    sets.sort_unstable();
     sets.dedup();
     let maps = failed.len();
 

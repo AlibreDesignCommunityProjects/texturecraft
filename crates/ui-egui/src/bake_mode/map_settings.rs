@@ -189,12 +189,7 @@ fn curvature(sheet: &mut PropertySheet<'_>, settings: &mut CurvatureSettings, fi
                 SHORTEST_DISTANCE..=fields.distance_limits().sampling_radius(mesh.relative_to_bounding_box),
                 5,
             );
-            if fields.check(sheet, "mesh.relative_to_bounding_box", tr("Relative to Bounding Box"), &mut mesh.relative_to_bounding_box)
-                && !mesh.relative_to_bounding_box
-                && !fields.edits_range()
-            {
-                mesh.sampling_radius = mesh.sampling_radius.min(fields.distance_limits().sampling_radius(false));
-            }
+            fields.check(sheet, "mesh.relative_to_bounding_box", tr("Relative to Bounding Box"), &mut mesh.relative_to_bounding_box);
             occlusion(sheet, tr("Self Intersection"), &mut mesh.self_intersection, fields, "mesh.self_intersection");
             fields.check(sheet, "mesh.auto_tonemapping", tr("Auto Tonemapping (per UV Tile)"), &mut mesh.auto_tonemapping);
             dependent(sheet, !mesh.auto_tonemapping, |sheet| {

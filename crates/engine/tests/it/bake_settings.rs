@@ -175,9 +175,129 @@ fn small_mesh_keeps_the_scene_unit_limits() {
 
     execute(&mut session, "bake.settings", &json!({"ts": 0, "maxFrontal": 5.0})).unwrap();
 
-    assert!(cage(&session).max_frontal <= 1.0, "the short form keeps its cut");
-    let too_far = execute(&mut session, "bake.settings", &json!({"ts": 0, "patch": {"cage": {"max_rear": 0.06}}}));
+    let beyond_model_limit = 0.06;
+    let short_form_distance = cage(&session).max_frontal;
+    assert!(short_form_distance > beyond_model_limit && short_form_distance <= 1.0);
+    let too_far = execute(&mut session, "bake.settings", &json!({"ts": 0, "patch": {"cage": {"max_frontal": beyond_model_limit}}}));
     assert!(too_far.is_err());
+}
+
+#[test]
+fn ignored_flat_cage_values_leave_both_distances_to_be_converted() {
+    let mut session = session_with_longest_side(128.0);
+    let exact_cage = |session: &mut Session, cage| {
+        execute(session, "bake.settings", &json!({"ts": 0, "exactTargets": true, "patch": {"cage": cage}})).unwrap();
+    };
+    exact_cage(&mut session, json!({"relative_to_bounding_box": true, "max_frontal": 0.015625, "max_rear": 0.03125}));
+    let before = cage(&session);
+    let limits = session.bake_distance_limits();
+
+    execute(
+        &mut session,
+        "bake.settings",
+        &json!({"ts": 0, "exactTargets": true, "patch": {"cage": {"relative_to_bounding_box": false}}, "maxFrontal": null, "maxRear": 1e100}),
+    )
+    .unwrap();
+
+    let after = cage(&session);
+    assert!(!after.relative_to_bounding_box);
+    assert_eq!((after.max_frontal, after.max_rear), (limits.convert(before.max_frontal, false), limits.convert(before.max_rear, false)));
+}
+
+#[test]
+fn synced_cage_unit_changes_share_explicit_distances_even_when_the_target_number_matches() {
+    let mut session = session_with_longest_side(128.0);
+    for (ts, distance) in [(0, 0.015625), (1, 0.03125)] {
+        execute(
+            &mut session,
+            "bake.settings",
+            &json!({"ts": ts, "exactTargets": true, "patch": {"cage": {
+                "max_frontal": distance, "max_rear": distance
+            }}}),
+        )
+        .unwrap();
+    }
+    let original = cage(&session);
+
+    execute(
+        &mut session,
+        "bake.settings",
+        &json!({"ts": 0, "maxRear": original.max_rear, "patch": {"cage": {
+            "relative_to_bounding_box": true, "max_frontal": original.max_frontal
+        }}}),
+    )
+    .unwrap();
+
+    let partner = session.doc.project.texture_sets[1].bake.cage;
+    assert!(partner.relative_to_bounding_box);
+    assert_eq!((partner.max_frontal, partner.max_rear), (original.max_frontal, original.max_rear));
+}
+
+#[test]
+fn a_flat_cage_override_is_validated_in_the_destination_unit() {
+    let mut session = session_with_longest_side(128.0);
+    execute(&mut session, "bake.settings", &json!({"ts": 0, "maxFrontal": 2.0})).unwrap();
+
+    execute(&mut session, "bake.settings", &json!({"ts": 0, "maxFrontal": 0.5, "patch": {"cage": {"relative_to_bounding_box": true}}})).unwrap();
+
+    let current = cage(&session);
+    assert!(current.relative_to_bounding_box);
+    assert!(current.max_frontal > session.bake_distance_limits().cage(true), "the flat form keeps its legacy range");
+    assert!(current.max_frontal < 2.0, "the flat value replaces the old distance");
+    assert_eq!(session.doc.project.texture_sets[1].bake.cage.max_frontal, current.max_frontal);
+}
+
+#[test]
+fn a_curvature_unit_switch_clamps_only_radii_outside_the_destination_range() {
+    let mut session = session_with_longest_side(180.0);
+    for (ts, radius) in [(0, 50.0), (1, 2.0)] {
+        execute(
+            &mut session,
+            "bake.settings",
+            &json!({"ts": ts, "exactTargets": true, "patch": {"maps": {"curvature": {"parameters": {"mesh": {
+                "relative_to_bounding_box": false, "sampling_radius": radius
+            }}}}}}),
+        )
+        .unwrap();
+    }
+    let relative = json!({"maps": {"curvature": {"parameters": {"mesh": {"relative_to_bounding_box": true}}}}});
+    let expected = session.bake_distance_limits().sampling_radius(true);
+    let radius = |session: &Session, ts: usize| session.doc.project.texture_sets[ts].bake.maps.curvature.parameters.mesh.sampling_radius;
+    let partner_before = radius(&session, 1);
+
+    execute(&mut session, "bake.settings", &json!({"ts": "all", "exactTargets": true, "patch": relative})).unwrap();
+
+    assert_eq!(radius(&session, 0), expected);
+    assert_eq!(radius(&session, 1), partner_before);
+    let scene = json!({"maps": {"curvature": {"parameters": {"mesh": {"relative_to_bounding_box": false}}}}});
+    execute(&mut session, "bake.settings", &json!({"ts": "all", "exactTargets": true, "patch": scene})).unwrap();
+    assert_eq!(radius(&session, 0), expected, "the radius already fits in scene units");
+    assert_eq!(radius(&session, 1), partner_before);
+}
+
+#[test]
+fn a_synced_curvature_unit_switch_clamps_the_partners_own_radius() {
+    let mut session = session_with_longest_side(180.0);
+    for (ts, radius) in [(0, 2.0), (1, 50.0)] {
+        execute(
+            &mut session,
+            "bake.settings",
+            &json!({"ts": ts, "exactTargets": true, "patch": {"maps": {"curvature": {"parameters": {"mesh": {
+                "relative_to_bounding_box": false, "sampling_radius": radius
+            }}}}}}),
+        )
+        .unwrap();
+    }
+    let relative = json!({"maps": {"curvature": {"parameters": {"mesh": {"relative_to_bounding_box": true}}}}});
+    let expected = session.bake_distance_limits().sampling_radius(true);
+
+    execute(&mut session, "bake.settings", &json!({"ts": 0, "patch": relative})).unwrap();
+
+    let target = session.doc.project.texture_sets[0].bake.maps.curvature.parameters.mesh;
+    let partner = session.doc.project.texture_sets[1].bake.maps.curvature.parameters.mesh;
+    assert!(target.relative_to_bounding_box && partner.relative_to_bounding_box);
+    assert_eq!(target.sampling_radius, 2.0);
+    assert_eq!(partner.sampling_radius, expected);
 }
 
 #[test]

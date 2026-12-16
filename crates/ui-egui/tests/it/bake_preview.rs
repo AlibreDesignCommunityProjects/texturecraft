@@ -88,6 +88,53 @@ fn bake_leaves_the_view_alone_with_live_preview_off() {
 }
 
 #[test]
+fn active_bake_controls_accept_pointer_input_when_the_3d_pane_is_a_sliver() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    use std::sync::mpsc;
+    use texturecraft_ui_egui::RunningBake;
+    use texturecraft_ui_egui::state::ViewLayout;
+
+    let mut harness = harness();
+    let (_map_sender, maps) = mpsc::channel();
+    let (_result_sender, receiver) = mpsc::channel();
+    let app = harness.state_mut();
+    app.ui.layout = ViewLayout::Split;
+    app.ui.split_ratio = 0.02;
+    app.start_bake(vec![0]);
+    let job = app.bake.as_mut().unwrap();
+    job.current = Some(RunningBake {
+        set_index: job.queue.remove(0),
+        progress: Default::default(),
+        receiver,
+        maps,
+        maps_done: Default::default(),
+        maps_total: MAPS.len(),
+        finished: Default::default(),
+        sources: Default::default(),
+        painted_stroke: 0,
+    });
+    harness.run_steps(4);
+
+    harness.get_by_value("Follow Newest Map").click();
+    harness.run_steps(3);
+    harness.get_by_label("Material").click();
+    harness.run_steps(3);
+    assert_eq!(harness.state().session.view, ViewMode::Material);
+
+    harness.get_by_label("Return to Painting Mode").click();
+    harness.run_steps(3);
+    assert_eq!(harness.state().ui.mode, Mode::Painting);
+    assert!(harness.state().bake.is_some());
+
+    harness.state_mut().ui.mode = Mode::Baking;
+    harness.run_steps(3);
+    let footer = harness.get_by_label("Return to Painting Mode").parent().unwrap();
+    footer.get_by_label("Cancel").click();
+    harness.run_steps(3);
+    assert!(harness.state().bake.is_none());
+}
+
+#[test]
 fn cancelling_before_a_map_finishes_restores_the_view_and_leaves_the_document_alone() {
     use std::sync::{Arc, atomic::Ordering, mpsc};
     use texturecraft_engine::bake::Progress;

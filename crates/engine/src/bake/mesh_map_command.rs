@@ -558,7 +558,7 @@ fn apply_settings(settings: &mut BakeSettings, params: &Value, command: &str, ex
 
     if let Some(model) = params.get("model") {
         let replacement: BakeSettings = serde_json::from_value(model.clone()).map_err(|error| bad(command, error.to_string()))?;
-        validate_model_settings(&replacement, command, boolp(params, "preset") == Some(true), None, limits)?;
+        validate_model_settings(&replacement, command, boolp(params, "preset") == Some(true), None, limits, [false; 2])?;
         let (is_enabled, sync) = (settings.common.is_enabled, std::mem::take(&mut settings.sync));
 
         // Sync membership is not a setting: only `bake.sync` changes it
@@ -578,10 +578,19 @@ fn apply_settings(settings: &mut BakeSettings, params: &Value, command: &str, ex
         model_patch::apply_patch(&mut model, patch, command)?;
         let mut updated: BakeSettings = serde_json::from_value(model).map_err(|error| bad(command, error.to_string()))?;
         if exact_targets {
-            constrain_distances_after_mode_change(settings, &mut updated, patch, limits);
+            constrain_occluder_distances_after_mode_change(settings, &mut updated, patch, limits);
         }
+        if params.pointer(SAMPLING_RADIUS_PATH).is_none() {
+            constrain_sampling_radius_after_mode_change(settings, &mut updated, limits);
+        }
+
         convert_cage_distances_after_mode_change(settings, &mut updated, params, limits);
-        validate_model_settings(&updated, command, false, Some(settings), limits)?;
+        let flat_cage = if updated.cage.relative_to_bounding_box != settings.cage.relative_to_bounding_box {
+            CAGE_DISTANCE_KEYS.map(|(nested, flat)| patch["cage"].get(nested).is_none() && f32p(params, flat).is_some())
+        } else {
+            [false; 2]
+        };
+        validate_model_settings(&updated, command, false, Some(settings), limits, flat_cage)?;
         *settings = updated;
     }
 
@@ -676,9 +685,9 @@ fn apply_settings(settings: &mut BakeSettings, params: &Value, command: &str, ex
         };
     }
 
-    let max_flat_cage_distance = MAX_FLAT_CAGE_DISTANCE.max(limits.cage(settings.cage.relative_to_bounding_box));
-    for (key, setting) in [("maxFrontal", &mut settings.cage.max_frontal), ("maxRear", &mut settings.cage.max_rear)] {
-        if let Some(value) = f32p(params, key).filter(|value| value.is_finite()) {
+    let max_flat_cage_distance = flat_cage_limit(limits, settings.cage.relative_to_bounding_box);
+    for ((_, flat), setting) in CAGE_DISTANCE_KEYS.into_iter().zip([&mut settings.cage.max_frontal, &mut settings.cage.max_rear]) {
+        if let Some(value) = f32p(params, flat) {
             *setting = value.clamp(0.0, max_flat_cage_distance);
         }
     }
@@ -726,6 +735,9 @@ const MAX_MODEL_SECONDARY_RAYS: u32 = 256;
 const MAX_FLAT_CAGE_DISTANCE: f32 = 1.0;
 const MAX_FLAT_RAY_DISTANCE: f32 = 10.0;
 
+const CAGE_DISTANCE_KEYS: [(&str, &str); 2] = [("max_frontal", "maxFrontal"), ("max_rear", "maxRear")];
+const SAMPLING_RADIUS_PATH: &str = "/patch/maps/curvature/parameters/mesh/sampling_radius";
+
 /// Smallest distance, radius or divisor a setting takes, so none is zero
 const MIN_POSITIVE_SETTING: f32 = 0.00001;
 
@@ -750,8 +762,8 @@ const MAX_HEIGHT_SCALING_DIVISOR: f32 = 100.0;
 /// Smallest Max Occluder Distance the short `maxDistance` form sets
 const MIN_SHORT_FORM_RAY_DISTANCE: f32 = 0.001;
 
-/// A batch mode change retains each set's distance wherever it fits the newly selected units
-fn constrain_distances_after_mode_change(before: &BakeSettings, after: &mut BakeSettings, patch: &Value, limits: BakeDistanceLimits) {
+/// A batch mode change retains each set's occluder distance wherever it fits the newly selected units
+fn constrain_occluder_distances_after_mode_change(before: &BakeSettings, after: &mut BakeSettings, patch: &Value, limits: BakeDistanceLimits) {
     for (name, previous, rays) in [
         ("ao", before.maps.ao.parameters.rays, &mut after.maps.ao.parameters.rays),
         ("thickness", before.maps.thickness.parameters.rays, &mut after.maps.thickness.parameters.rays),
@@ -761,14 +773,18 @@ fn constrain_distances_after_mode_change(before: &BakeSettings, after: &mut Bake
             rays.max_distance = rays.max_distance.min(limits.occluder(true));
         }
     }
+}
 
+/// Clamp an omitted sampling radius to the destination unit's range
+fn constrain_sampling_radius_after_mode_change(before: &BakeSettings, after: &mut BakeSettings, limits: BakeDistanceLimits) {
     let mesh = &mut after.maps.curvature.parameters.mesh;
-    if !mesh.relative_to_bounding_box
-        && before.maps.curvature.parameters.mesh.relative_to_bounding_box
-        && patch["maps"]["curvature"]["parameters"]["mesh"].get("sampling_radius").is_none()
-    {
-        mesh.sampling_radius = mesh.sampling_radius.min(limits.sampling_radius(false));
+    if mesh.relative_to_bounding_box != before.maps.curvature.parameters.mesh.relative_to_bounding_box {
+        mesh.sampling_radius = mesh.sampling_radius.min(limits.sampling_radius(mesh.relative_to_bounding_box));
     }
+}
+
+fn flat_cage_limit(limits: BakeDistanceLimits, relative: bool) -> f32 {
+    MAX_FLAT_CAGE_DISTANCE.max(limits.cage(relative))
 }
 
 /// Switching the cage's Relative to Bounding Box converts each distance the caller leaves out from its value before, so the cage stays in place
@@ -781,11 +797,10 @@ fn convert_cage_distances_after_mode_change(before: &BakeSettings, after: &mut B
     // Dividing the rounded scene endpoint back can overshoot the relative limit by one ULP
     let relative_limit = limits.cage(true);
     let scene_endpoint = limits.convert(relative_limit, false);
-    for (key, flat_key, previous, distance) in [
-        ("max_frontal", "maxFrontal", before.cage.max_frontal, &mut after.cage.max_frontal),
-        ("max_rear", "maxRear", before.cage.max_rear, &mut after.cage.max_rear),
-    ] {
-        if params["patch"]["cage"].get(key).is_none() && params.get(flat_key).is_none() {
+    let previous = [before.cage.max_frontal, before.cage.max_rear];
+    let distances = [&mut after.cage.max_frontal, &mut after.cage.max_rear];
+    for ((key, flat_key), (previous, distance)) in CAGE_DISTANCE_KEYS.into_iter().zip(previous.into_iter().zip(distances)) {
+        if params["patch"]["cage"].get(key).is_none() && f32p(params, flat_key).is_none() {
             *distance = if relative && previous == scene_endpoint { relative_limit } else { limits.convert(previous, relative) };
         }
     }
@@ -813,6 +828,7 @@ fn validate_model_settings(
     from_preset: bool,
     previous: Option<&BakeSettings>,
     limits: BakeDistanceLimits,
+    flat_cage_overrides: [bool; 2],
 ) -> Result<()> {
     let range = |name: &str, value: f32, minimum: f32, maximum: f32| {
         if value.is_finite() && (minimum..=maximum).contains(&value) { Ok(()) } else { Err(bad(command, format!("{name} must be in {minimum}..={maximum}"))) }
@@ -869,22 +885,30 @@ fn validate_model_settings(
     range("sampling radius", curvature.mesh.sampling_radius, MIN_POSITIVE_SETTING, max_radius)?;
 
     // An unchanged distance stays valid after a reimport shrinks the mesh
+    let relative = settings.cage.relative_to_bounding_box;
     let cage_limit = |unchanged: bool| {
-        let limit = limits.cage(settings.cage.relative_to_bounding_box);
         if unchanged {
             f32::MAX
         } else if from_preset {
-            MAX_FLAT_CAGE_DISTANCE.max(limit)
+            flat_cage_limit(limits, relative)
         } else {
-            limit
+            limits.cage(relative)
         }
     };
     let keeps_unit = previous.is_some_and(|previous| previous.cage.relative_to_bounding_box == settings.cage.relative_to_bounding_box);
     let keeps_frontal = keeps_unit && previous.is_some_and(|previous| previous.cage.max_frontal == settings.cage.max_frontal);
     let keeps_rear = keeps_unit && previous.is_some_and(|previous| previous.cage.max_rear == settings.cage.max_rear);
+    for (name, value, keeps_distance, flat_override) in [
+        ("frontal distance", settings.cage.max_frontal, keeps_frontal, flat_cage_overrides[0]),
+        ("rear distance", settings.cage.max_rear, keeps_rear, flat_cage_overrides[1]),
+    ] {
+        // Flat overrides are clamped to their legacy range
+        if !flat_override {
+            range(name, value, 0.0, cage_limit(keeps_distance))?;
+        }
+    }
+
     for (name, value, minimum, maximum) in [
-        ("frontal distance", settings.cage.max_frontal, 0.0, cage_limit(keeps_frontal)),
-        ("rear distance", settings.cage.max_rear, 0.0, cage_limit(keeps_rear)),
         ("edge distance", settings.skew.edge_distance, 0.0, 1.0),
         ("edge contrast", settings.skew.edge_contrast, 0.0, 1.0),
         ("ground plane offset", settings.maps.ao.parameters.ground_plane.offset, 0.0, MAX_GROUND_PLANE_OFFSET),
@@ -997,7 +1021,20 @@ fn with_sync_partners(
             continue;
         }
 
-        let Some(changed) = model_patch::changed_fields(&json!(before), &json!(settings)) else { continue };
+        let Some(mut changed) = model_patch::changed_fields(&json!(before), &json!(settings)) else { continue };
+
+        if params.get("model").is_none() && before.cage.relative_to_bounding_box != settings.cage.relative_to_bounding_box {
+            // Keep explicit distances even when their numbers were unchanged on the target
+            for ((nested, flat), distance) in CAGE_DISTANCE_KEYS.into_iter().zip([settings.cage.max_frontal, settings.cage.max_rear]) {
+                if params["patch"]["cage"].get(nested).is_some() || f32p(params, flat).is_some() {
+                    changed["cage"][nested] = json!(distance);
+                }
+            }
+        }
+
+        let radius_follows_unit = params.get("model").is_none()
+            && params.pointer(SAMPLING_RADIUS_PATH).is_none()
+            && before.maps.curvature.parameters.mesh.relative_to_bounding_box != settings.maps.curvature.parameters.mesh.relative_to_bounding_box;
 
         for (partner, set) in project.texture_sets.iter().enumerate() {
             if targets.contains_key(&partner) {
@@ -1025,6 +1062,10 @@ fn with_sync_partners(
             if one_axis && before.maps.position.parameters.axis == PositionAxis::All && entry.maps.position.parameters.axis != PositionAxis::All {
                 patched.maps.position.parameters.axis = entry.maps.position.parameters.axis;
             }
+            if radius_follows_unit {
+                patched.maps.curvature.parameters.mesh.sampling_radius = entry.maps.curvature.parameters.mesh.sampling_radius;
+                constrain_sampling_radius_after_mode_change(entry, &mut patched, limits);
+            }
 
             for group in shared {
                 entry.copy_group(&patched, group);
@@ -1044,7 +1085,12 @@ fn with_sync_partners(
     // A copied value can conflict with a partner's retained settings
     for (partner, settings) in &next {
         let units_before = project.texture_sets.get(*partner).map(|set| with_units_of(settings, &set.bake));
-        validate_model_settings(settings, command, false, Some(units_before.as_ref().unwrap_or(settings)), limits)?;
+        let flat_cage = if units_before.as_ref().is_some_and(|before| before.cage.relative_to_bounding_box != settings.cage.relative_to_bounding_box) {
+            CAGE_DISTANCE_KEYS.map(|(_, flat)| f32p(params, flat).is_some())
+        } else {
+            [false; 2]
+        };
+        validate_model_settings(settings, command, false, Some(units_before.as_ref().unwrap_or(settings)), limits, flat_cage)?;
     }
 
     next.extend(targets);

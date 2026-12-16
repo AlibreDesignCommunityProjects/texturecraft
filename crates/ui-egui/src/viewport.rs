@@ -159,7 +159,7 @@ pub fn central(app: &mut TextureCraftApp, ui: &mut Ui) {
     // Keep both views available for skew painting in Baking mode
     let layout = if mode == crate::state::Mode::Rendering { ViewLayout::Only3D } else { app.ui.layout };
 
-    // Keep the bake controls clear of the split divider and the UV labels
+    // Keep the bake controls in the 3D pane when it can fit the progress bar
     let mut bake_area = full;
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -185,7 +185,10 @@ pub fn central(app: &mut TextureCraftApp, ui: &mut Ui) {
             sync.uv_size = Some(frame_size_in_pixels(ui, rect_2d));
             let clip = ui.clip_rect();
             ui.set_clip_rect(rect_3d.intersect(clip));
-            bake_area = rect_3d;
+            if rect_3d.width() >= crate::bake_mode::BAKE_PROGRESS_WIDTH {
+                bake_area = rect_3d;
+            }
+
             view_3d(app, ui, rect_3d, &mut sync);
             ui.set_clip_rect(rect_2d.intersect(clip));
             view_2d(app, ui, rect_2d, &mut sync);
@@ -463,7 +466,10 @@ fn shade_2d(app: &TextureCraftApp) -> Shade {
 
 /// Whether Bake mode's view list has Neutral Material picked
 pub(crate) fn neutral_shown(app: &TextureCraftApp) -> bool {
-    app.ui.mode == crate::state::Mode::Baking && app.session.view == ViewMode::Material && app.ui.bake_visualization.neutral_shown
+    app.ui.mode == crate::state::Mode::Baking
+        && app.session.view == ViewMode::Material
+        && app.ui.bake_visualization.neutral_shown
+        && !app.session.bake_preview_takes_view()
 }
 
 /// The texture set a shelf material or image dragged over the 3D view `response` would drop on, its edges drawn in the accent color
@@ -3623,5 +3629,14 @@ mod tests {
         harness.state_mut().session.view = ViewMode::MeshMap(texturecraft_engine::core::BakedMap::AmbientOcclusion);
         harness.run_steps(3);
         assert_eq!(uv_frame(&harness).0, VIEW_MODE_AUX_TEXTURE, "a picked map shows in the 2D view too");
+
+        let app = harness.state_mut();
+        app.session.view = ViewMode::Material;
+        app.session.bake_preview_begin_with(Vec::new(), true);
+        assert_eq!(shade_2d(app).view_mode, VIEW_MODE_UV_NEUTRAL, "a bake that leaves the view alone keeps the setup material");
+
+        app.session.bake_preview_begin(Vec::new());
+        texturecraft_engine::execute(&mut app.session, "bake.preview", &serde_json::json!({"show": "material"})).unwrap();
+        assert_eq!(shade_2d(app).view_mode, VIEW_MODE_MATERIAL, "the live preview's Material choice takes over the 2D view");
     }
 }

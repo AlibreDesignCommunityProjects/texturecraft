@@ -87,9 +87,25 @@ impl PreparedCache {
     /// The tree stored under `key` when it is there and fits `mesh`; an entry that does not is deleted
     fn load(&self, key: u64, mesh: &Mesh) -> Option<Bvh> {
         let path = self.entry(key);
+        if !fs::symlink_metadata(&path).ok()?.is_file() {
+            return None;
+        }
+
+        // A substituted pipe must not block the open
+        #[cfg(unix)]
+        let file = {
+            use rustix::fs::{Mode, OFlags, open};
+
+            File::from(open(&path, OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty()).ok()?)
+        };
+        #[cfg(not(unix))]
         let file = File::open(&path).ok()?;
+        let metadata = file.metadata().ok()?;
+        if !metadata.is_file() {
+            return None;
+        }
+
         let read = (|| {
-            let len = file.metadata()?.len();
             let mut input = BufReader::new(&file);
             let mut magic = [0; MAGIC.len()];
             input.read_exact(&mut magic)?;
@@ -97,12 +113,15 @@ impl PreparedCache {
                 return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "another entry format"));
             }
 
-            Bvh::read_for(mesh, &mut input, len.saturating_sub(MAGIC.len() as u64))
+            Bvh::read_for(mesh, &mut input, metadata.len().saturating_sub(MAGIC.len() as u64))
         })();
 
         match read {
             Ok(bvh) => {
-                // Update recency for eviction
+                // On Unix the read handle can update recency without another open
+                #[cfg(unix)]
+                let _ = file.set_modified(SystemTime::now());
+                #[cfg(not(unix))]
                 let _ = File::options().write(true).open(&path).and_then(|file| file.set_modified(SystemTime::now()));
                 Some(bvh)
             }
@@ -238,6 +257,27 @@ mod tests {
         fs::write(&entry, [b"TCPREP00".as_slice(), &bytes[MAGIC.len()..]].concat()).unwrap();
         assert!(!cache.bvh(8, &mesh).1);
         assert!(cache.bvh(8, &mesh).1, "the rebuilt entry is stored again");
+    }
+
+    #[test]
+    fn a_directory_at_the_cache_entry_leaves_mesh_preparation_usable() {
+        let root = tempfile::tempdir().unwrap();
+        let cache = cache(root.path());
+        let entry = cache.entry(7);
+        fs::create_dir_all(&entry).unwrap();
+        let mesh = primitives::material_ball();
+
+        let (rebuilt, hit) = cache.bvh(7, &mesh);
+
+        let origin = Vec3::new(0.3, 0.8, 6.0);
+        assert!(!hit);
+        assert_eq!(rebuilt.closest(origin, Vec3::NEG_Z, 100.0), Bvh::new(&mesh).closest(origin, Vec3::NEG_Z, 100.0));
+        assert!(entry.is_dir());
+        assert_eq!(fs::read_dir(&cache.folder).unwrap().count(), 1, "the failed store leaves no temporary file");
+
+        fs::remove_dir(&entry).unwrap();
+        assert!(!cache.bvh(7, &mesh).1);
+        assert!(cache.bvh(7, &mesh).1, "a later preparation can use the cache again");
     }
 
     #[test]

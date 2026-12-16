@@ -431,7 +431,7 @@ fn maps_to_bake(app: &TextureCraftApp, texture_sets: &[usize]) -> usize {
 const BAKE_BAR_MARGIN: f32 = 16.0;
 
 /// Width of the bake bar's progress bar, in points
-const BAKE_PROGRESS_WIDTH: f32 = 220.0;
+pub(crate) const BAKE_PROGRESS_WIDTH: f32 = 220.0;
 
 /// The bake bar at the bottom of the 3D view `viewport`; returns where it drew
 pub(crate) fn bake_bar(app: &mut TextureCraftApp, ctx: &egui::Context, viewport: egui::Rect) -> egui::Rect {
@@ -440,12 +440,14 @@ pub(crate) fn bake_bar(app: &mut TextureCraftApp, ctx: &egui::Context, viewport:
         .anchor(egui::Align2::CENTER_BOTTOM, vec2(0.0, -BAKE_BAR_MARGIN))
         .default_width(0.0)
         .show(ctx, |ui| {
+            ui.set_max_width(viewport.width());
             if let Some(status) = app.bake_status() {
                 ui.vertical_centered(|ui| ui.label(egui::RichText::new(status).strong()));
             }
-            ui.horizontal(|ui| {
+
+            ui.horizontal_wrapped(|ui| {
                 if let Some(progress) = app.bake_progress() {
-                    ui.add(egui::ProgressBar::new(progress).desired_width(BAKE_PROGRESS_WIDTH).show_percentage());
+                    ui.add(egui::ProgressBar::new(progress).desired_width(BAKE_PROGRESS_WIDTH.min(viewport.width())).show_percentage());
                     if ui.button(tr("Cancel")).clicked() {
                         app.cancel_bake();
                     }

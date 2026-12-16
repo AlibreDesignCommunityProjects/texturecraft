@@ -238,7 +238,9 @@ before the edit is applied as one undo step. `model` still replaces the complete
 when combined, `patch` follows `model`, then the flat command parameters apply. Omitting `ts`
 still targets the active set. Pass `exactTargets: true` to `bake.settings` to edit the named sets
 without updating their sync partners or changing group membership. When such a patch changes ray
-or curvature distance units, it clamps an omitted distance per set if it exceeds the new limit.
+distance units, it clamps an omitted distance per set if it exceeds the new limit. Changing
+curvature distance units clamps an omitted sampling radius per set, including sync partners,
+if that radius exceeds the destination limit.
 In scene units (Relative to Bounding Box off) the cage distances, Max Occluder Distance and the
 curvature Sampling Radius reach at least what they reach relative to the bounding box on the
 loaded mesh's longest side, and never less than 0.05, 10 and 1; the short `maxFrontal`,

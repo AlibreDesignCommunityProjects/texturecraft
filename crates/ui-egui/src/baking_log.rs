@@ -294,7 +294,8 @@ fn baking_process(ui: &mut Ui, maps: &[BakeLogMap], issues_only: bool) -> Option
 
     let mut opened = None;
     for (index, row) in maps.iter().enumerate().filter(|(_, row)| !issues_only || row.state.is_issue()) {
-        let (rect, open_clicked) = map_row(ui, row);
+        let (rect, open_clicked) = map_row(ui, index, row);
+
         // Bring the next map into view too, so the list shows what comes after the map being baked
         if newly_followed && followed == Some(index) {
             ui.scroll_to_rect(rect.with_max_y(rect.bottom() + ROW_HEIGHT), None);
@@ -307,7 +308,7 @@ fn baking_process(ui: &mut Ui, maps: &[BakeLogMap], issues_only: bool) -> Option
 }
 
 /// A map's row: glyph, then "<texture set> <map>"; a map not baked tells why on hover and has an arrow to its settings; returns the row and whether the arrow was clicked
-fn map_row(ui: &mut Ui, row: &BakeLogMap) -> (Rect, bool) {
+fn map_row(ui: &mut Ui, index: usize, row: &BakeLogMap) -> (Rect, bool) {
     let tokens = Tokens::get(ui.ctx());
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::hover());
     let name = format!("{} {}", row.set_name, tr(baked_map_label(row.map)));
@@ -325,7 +326,9 @@ fn map_row(ui: &mut Ui, row: &BakeLogMap) -> (Rect, bool) {
     };
     response.widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("{name}, {state}")));
     describe(ui, &response, reason);
-    let open = row.state.is_issue().then(|| open_settings_button(ui, rect, (row.texture_set, row.map), &name));
+
+    // The same set and map can appear more than once in a bake request
+    let open = row.state.is_issue().then(|| open_settings_button(ui, rect, index, &name));
     let row_hovered = response.hovered() || open.as_ref().is_some_and(|open| open.hovered());
 
     let painter = ui.painter();
@@ -368,11 +371,11 @@ pub(super) fn describe(ui: &Ui, response: &egui::Response, reason: Option<&str>)
 }
 
 /// The open-settings arrow's square at the right end of `row`; it shows only while the row is hovered or it has focus
-fn open_settings_button(ui: &mut Ui, row: Rect, set_map: (usize, BakedMap), name: &str) -> egui::Response {
+fn open_settings_button(ui: &mut Ui, row: Rect, index: usize, name: &str) -> egui::Response {
     let center = pos2(row.right() - SIDE_PADDING_POINTS - OPEN_BUTTON_SIZE / 2.0, row.center().y);
     let rect = Rect::from_center_size(center, vec2(OPEN_BUTTON_SIZE, OPEN_BUTTON_SIZE));
     let label = trf("Open the {name} settings", &[("name", &name)]);
-    let response = ui.interact(rect, ui.scope_id().with(("baking_log_open", set_map)), Sense::click());
+    let response = ui.interact(rect, ui.scope_id().with(("baking_log_open", index)), Sense::click());
     response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &label));
     response.on_hover_text(label)
 }
