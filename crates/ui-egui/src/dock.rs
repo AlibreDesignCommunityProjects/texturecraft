@@ -72,8 +72,18 @@ pub(crate) fn layers(app: &mut TextureCraftApp, ui: &mut Ui) {
     }
 
     // Apply each step directly so scrolling stops when the pointer leaves the edge
+    const LAYERS_SCROLL: &str = "layers_scroll";
     let dragging = layer_drop_drag(ui);
-    let scroll = egui::ScrollArea::vertical().id_salt("layers_scroll").auto_shrink([false, false]).animated(!dragging);
+    let mut scroll = egui::ScrollArea::vertical().id_salt(LAYERS_SCROLL).auto_shrink([false, false]).animated(!dragging);
+
+    // An explicit offset cancels an earlier selection reveal before egui advances it
+    if dragging {
+        let id = ui.make_persistent_id(egui::IdSalt::new(LAYERS_SCROLL));
+        if let Some(state) = egui::scroll_area::State::load(ui.ctx(), id) {
+            scroll = scroll.vertical_scroll_offset(state.clamped_offset().y);
+        }
+    }
+
     scroll.show_viewport(ui, |ui, viewport| {
         let mut count = 0;
         for id in stack {

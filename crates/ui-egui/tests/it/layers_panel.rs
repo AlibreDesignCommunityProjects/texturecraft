@@ -1166,6 +1166,43 @@ fn layer_edge_drag_scrolls_both_ways_and_stops_outside_the_list() {
 }
 
 #[test]
+fn layer_edge_drag_stops_an_active_selection_reveal() {
+    let (mut h, selected) = harness();
+    for index in 0..30 {
+        execute(&mut h.state_mut().session, "layer.add.paint", &json!({"name": format!("Edge {index}")})).unwrap();
+    }
+    h.run_steps(SETTLE_FRAMES);
+    let top = h.get_by_label("Edge 29").rect().center_top();
+    let middle = top.lerp(egui::pos2(top.x, properties_top(&h)), 0.5);
+    let target = |h: &Harness<'_, TextureCraftApp>| h.get_by_label("Masked fill").rect().top();
+    let before = target(&h);
+
+    // The harness disables animations by default and advances a quarter second per frame
+    h.ctx.all_styles_mut(|style| style.scroll_animation = egui::style::ScrollAnimation::duration(6.0));
+    execute(&mut h.state_mut().session, "layer.select", &json!({"layer": selected.0})).unwrap();
+    h.run_steps(3);
+    assert!(target(&h) < before && target(&h) > properties_top(&h), "the reveal is in progress");
+
+    let first = texturecraft_engine::materials::MATERIALS.iter().filter(|m| !m.smart).min_by_key(|m| m.label.to_lowercase()).unwrap();
+    let start = h.get_all_by_label(first.label).next().unwrap().rect().center();
+    h.drag_at(start);
+    h.run_steps(2);
+    h.hover_at(start + egui::vec2(12.0, 12.0));
+    h.run_steps(2);
+    h.hover_at(middle);
+    h.run_steps(2);
+    assert!(egui::DragAndDrop::has_any_payload(&h.ctx));
+    let stopped = target(&h);
+    assert!(stopped > properties_top(&h), "the reveal has not finished");
+    h.run_steps(4);
+    assert_eq!(target(&h), stopped, "rows stay still under a drag in the middle");
+
+    h.hover_at(egui::pos2(top.x, properties_top(&h) - 16.0));
+    h.run_steps(4);
+    assert!(target(&h) < stopped, "edge scrolling takes over");
+}
+
+#[test]
 fn layer_edge_drag_moves_to_a_previously_hidden_row_in_one_undo_step() {
     let (mut h, _) = harness();
     for index in 0..20 {
