@@ -58,6 +58,8 @@ the source layer stays as it is.
 fill effect in its own texture set. As with individual toggles, layers retain their stored
 sources and missing effect sources use the channel defaults. In Properties, Alt+click
 isolates a channel. Alt+click the only enabled channel to enable all in one undo step.
+For a shared fill effect, the channel must be the only one enabled in both the displayed
+set and the source set. Enabling all uses the source set's channels.
 Use `layer.fill.set` with `channel`, `anchor` and `anchorChannel` to choose which channel
 of a content anchor feeds that slot. Mask anchors have just one grayscale output.
 

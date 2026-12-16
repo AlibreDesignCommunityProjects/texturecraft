@@ -74,24 +74,25 @@ fn click_in_slot(harness: &mut Harness<'_, TextureCraftApp>, slot: &str, role: R
     click_at(harness, at);
 }
 
+fn alt_metal(h: &mut Harness<'_, TextureCraftApp>) {
+    let pos = h.get_by_role_and_label(Role::CheckBox, "Metal").rect().center();
+    let modifiers = egui::Modifiers::ALT;
+    h.event(egui::Event::ModifiersChanged(modifiers));
+    h.hover_at(pos);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers });
+        h.run_steps(2);
+    }
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    h.run_steps(SETTLE_FRAMES);
+}
+
 #[test]
 fn fill_channel_controls_second_alt_click_enables_all_in_one_step() {
     let (mut h, layer) = app_with_fill(json!({"roughness": 0.3}));
     let all = h.state().session.doc.project.texture_sets[h.state().session.ts()].channel_list();
     let before = source(&h, layer, Channel::Roughness);
     let depth = undo_depth(&h);
-    let alt_metal = |h: &mut Harness<'_, TextureCraftApp>| {
-        let pos = h.get_by_role_and_label(Role::CheckBox, "Metal").rect().center();
-        let modifiers = egui::Modifiers::ALT;
-        h.event(egui::Event::ModifiersChanged(modifiers));
-        h.hover_at(pos);
-        for pressed in [true, false] {
-            h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers });
-            h.run_steps(2);
-        }
-        h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
-        h.run_steps(SETTLE_FRAMES);
-    };
 
     alt_metal(&mut h);
     let solo = h.state().session.doc.project.layers[&layer].channels.clone();
@@ -103,6 +104,42 @@ fn fill_channel_controls_second_alt_click_enables_all_in_one_step() {
     assert_eq!(undo_depth(&h), depth + 2);
     undo(&mut h);
     assert_eq!(h.state().session.doc.project.layers[&layer].channels, solo);
+}
+
+#[test]
+fn fill_channel_controls_solo_uses_the_shared_effects_own_channels() {
+    use texturecraft_engine::core::EffectKind;
+
+    let (mut h, source) = app_with_fill(json!({}));
+    let owner = h.state().session.ts();
+    let other = 1 - owner;
+    let all = h.state().session.doc.project.texture_sets[owner].channel_list();
+    h.state_mut().run("textureSet.channel.remove", json!({"ts": other, "channel": "roughness"})).unwrap();
+    let instance = h.state_mut().run("layer.instance", json!({"layer": source.0, "ts": other})).unwrap()["layer"].as_u64().unwrap();
+    h.state_mut().run("layer.select", json!({"layer": instance})).unwrap();
+    let added = h.state_mut().run("effect.add.fill", json!({"target": "content", "metallic": 0.6, "roughness": 0.3})).unwrap();
+    let effect = LayerId(added["effect"].as_u64().unwrap());
+    h.run_steps(SETTLE_FRAMES);
+    assert!(h.query_by_role_and_label(Role::CheckBox, "Rough").is_none());
+    let channels = |h: &Harness<'_, TextureCraftApp>| {
+        let (layer, effect) = h.state().session.doc.project.effect(effect).unwrap();
+        assert_eq!(layer, source);
+        let EffectKind::Material(fill) = &effect.kind else { panic!("expected a content fill") };
+        fill.sources.keys().copied().collect::<Vec<_>>()
+    };
+    assert!(channels(&h).contains(&Channel::Roughness));
+    h.get_by_role_and_label(Role::CheckBox, "Metal").scroll_to_me();
+    h.run_steps(SCROLL_FRAMES);
+    alt_metal(&mut h);
+    assert_eq!(channels(&h), [Channel::Metallic], "the source still had Roughness enabled");
+
+    h.state_mut().run("layer.fill.set", json!({"effect": effect.0, "channel": "metallic", "solo": true})).unwrap();
+    assert_eq!(channels(&h), [Channel::Metallic], "an explicit solo stays solo");
+    alt_metal(&mut h);
+    let enabled = channels(&h);
+    assert!(all.iter().all(|ch| enabled.contains(ch)));
+    undo(&mut h);
+    assert_eq!(channels(&h), [Channel::Metallic]);
 }
 
 #[test]

@@ -74,7 +74,7 @@ pub(crate) fn material_section(app: &mut TextureCraftApp, sheet: &mut PropertySh
         && let Some(channel) = channels.get(index)
     {
         let active = enabled[index];
-        if solo && active && enabled.iter().filter(|&&on| on).count() == 1 {
+        if solo && active && enabled.iter().filter(|&&on| on).count() == 1 && solo_in_owner(&app.session, base, on, *channel) {
             app.run("layer.fill.enableAll", base.clone());
         } else {
             app.run("layer.fill.set", with(base, json!({"channel": channel.id(), "enabled": solo || !active, "solo": solo})));
@@ -123,6 +123,17 @@ pub(crate) fn material_section(app: &mut TextureCraftApp, sheet: &mut PropertySh
             }
         }
     }
+}
+
+/// A content effect edited through an instance can write channels missing from the displayed set.
+/// Only offer the return from solo when the same channel is alone in the effect's own set.
+fn solo_in_owner(session: &Session, base: &Value, on: &[Channel], channel: Channel) -> bool {
+    let Some(effect) = fill_key(base).1 else { return true };
+    let project = &session.doc.project;
+    let Some((owner, _)) = project.effect(LayerId(effect)) else { return false };
+    let Some((set, ..)) = project.locate(owner) else { return false };
+
+    project.texture_set(set).is_ok_and(|set| on.iter().copied().filter(|&ch| set.has_channel(ch)).eq([channel]))
 }
 
 /// Whether a linked material's settings can change here: a change cooks it again, which needs the MaterialCraft CLI the browser has not got (it shows them as they were cooked)
