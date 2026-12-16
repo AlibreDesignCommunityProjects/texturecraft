@@ -302,7 +302,9 @@ mod tests {
         std::fs::create_dir(&stuck).unwrap();
         let mut warnings = Vec::new();
         let error = write_no_follow_reporting(&fixture.0.join(RECORD), b"{}", |warning| warnings.push(warning.to_owned())).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists, "the staged write's own error: {error}");
+        let expected = std::fs::OpenOptions::new().write(true).create_new(true).open(&stuck).unwrap_err();
+        assert_eq!(error.kind(), expected.kind(), "the staged write's own error: {error}");
+        assert_eq!(error.raw_os_error(), expected.raw_os_error(), "the staged write's own OS error: {error}");
         assert!(warnings.len() == 1 && warnings[0].contains("cannot remove the staged Nightly record"), "{warnings:?}");
         assert!(!fixture.0.join(RECORD).exists());
     }
