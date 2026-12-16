@@ -10,6 +10,7 @@ use texturecraft_engine::camera_cmds::DEFAULT_CAMERA;
 use texturecraft_engine::core::BakedMap;
 use texturecraft_engine::geom::glam::{Vec2, Vec3};
 use texturecraft_engine::{Session, Tool, ViewMode};
+use texturecraft_render::renderer::ViewportHeight;
 use texturecraft_render::{Frame, SetHighlight, Shade, ViewKind};
 
 use crate::TextureCraftApp;
@@ -399,6 +400,10 @@ fn wireframe_shown(ui: &crate::state::UiState, polygon_fill_tool: bool) -> bool 
 const POLYGON_FILL_WIREFRAME_OPACITY: f32 = 0.4;
 
 fn shade(app: &TextureCraftApp) -> Shade {
+    shade_for_view(app, Some(app.session.ts()))
+}
+
+fn shade_for_view(app: &TextureCraftApp, texture_set_index: Option<usize>) -> Shade {
     let (view_mode, channel) = match app.session.view {
         _ if quick_mask_shown(app) => (VIEW_MODE_AUX_TEXTURE, 0),
         ViewMode::Material => (VIEW_MODE_MATERIAL, 0),
@@ -407,12 +412,12 @@ fn shade(app: &TextureCraftApp) -> Shade {
         ViewMode::UvChecker => (VIEW_MODE_UV_CHECKER, 0),
         ViewMode::NormalHeightMesh => (VIEW_MODE_NORMAL_HEIGHT_MESH, 0),
     };
-    let set_index = app.session.ts();
-    let active_set = app.session.doc.project.texture_sets.get(set_index);
-    let height_strength = active_set.map(|texture_set| texture_set.atlas_height_strength()).unwrap_or(1.0);
-    let height_y_factor = active_set.map_or(1.0, |texture_set| texture_set.atlas_height_y_factor());
-    let height_in_normal = active_set.is_none_or(|texture_set| texture_set.height_in_normal());
-    let height_to_normal = active_set.map_or_else(Default::default, |texture_set| texture_set.height_to_normal);
+
+    let texture_set = texture_set_index.and_then(|index| app.session.doc.project.texture_sets.get(index));
+    let height_strength = texture_set.map_or(1.0, |set| set.atlas_height_strength());
+    let height_y_factor = texture_set.map_or(1.0, |set| set.atlas_height_y_factor());
+    let height_in_normal = texture_set.is_none_or(|set| set.height_in_normal());
+    let height_to_normal = texture_set.map_or_else(Default::default, |set| set.height_to_normal);
 
     // Polygon fill shows the polygons it fills without changing the saved wireframe toggles
     let polygon_fill_tool = tool_acts(app) && app.session.tool.tool == Tool::PolygonFill;
@@ -634,7 +639,9 @@ fn add_callback(app: &mut TextureCraftApp, ui: &Ui, rect: Rect, mut frame: Frame
     if frame.kind == ViewKind::Scene {
         sync.scene_size = Some(frame.size);
     }
-    let callback = ViewCallback { frame, sync: Mutex::new(None), rect, lost: gpu.lost.clone() };
+
+    let set_heights = if frame.kind == ViewKind::Scene { app.session.doc.project.texture_sets.iter().map(ViewportHeight::from).collect() } else { Vec::new() };
+    let callback = ViewCallback { frame, set_heights, sync: Mutex::new(None), rect, lost: gpu.lost.clone() };
     if sync.first.is_none() {
         let painter = ui.painter().clone();
         let slot = painter.add(egui::Shape::Noop);
@@ -1291,7 +1298,7 @@ fn view_3d(app: &mut TextureCraftApp, ui: &mut Ui, rect: Rect, sync: &mut Pendin
         size: frame_size_in_pixels(ui, rect),
         kind: ViewKind::Scene,
         camera: app.session.camera,
-        shade: Shade { highlight: drop_highlight(app, ui, &response), set_hover, ..shade(app) },
+        shade: Shade { highlight: drop_highlight(app, ui, &response), set_hover, ..shade_for_view(app, None) },
         visible: app.session.doc.project.texture_sets.iter().map(|texture_set| texture_set.visible).collect(),
         overlay: crate::symmetry::scene_overlay(app, ui, rect),
     };
