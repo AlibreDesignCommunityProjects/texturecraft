@@ -824,11 +824,25 @@ pub(crate) fn recover_path(app: &mut TextureCraftApp, copy: texturecraft_engine:
         return;
     }
 
-    open_project(app, &copy.path);
+    finish_recovery_open(app, &copy, version);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn finish_recovery_open(app: &mut TextureCraftApp, copy: &texturecraft_engine::autosave_cmds::AutosaveCopy, version: u64) {
+    let _claim = match texturecraft_engine::copy_claim::CopyClaim::take(std::path::Path::new(&copy.path)) {
+        Ok(Some(claim)) => claim,
+        Ok(None) => {
+            app.toast(tr("The autosave copy is in use. Try again."), true);
+            app.recovery_failed(&copy.path);
+            return;
+        }
+        Err(error) => {
+            app.toast(trf("Could not read the autosave copy: {error}", &[("error", &error)]), true);
+            app.recovery_failed(&copy.path);
+            return;
+        }
+    };
+
     if crate::autosave_recovery::checked_version(app, copy, Some(version)).is_some() {
         open_project(app, &copy.path);
     }

@@ -116,7 +116,7 @@ mod native {
 
     /// Whether `copy` could hold unanswered work. Supply `legacy_project` only for the exact name that
     /// versions before origin records used for that saved project.
-    pub fn held_by_another_run(copy: &Path, own: Option<&str>, legacy_project: Option<&Path>) -> bool {
+    pub fn held_by_another_run(copy: &Path, own_run: Option<&str>, legacy_project: Option<&Path>) -> bool {
         let metadata = match std::fs::symlink_metadata(copy) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return false,
             Ok(metadata) if metadata.is_file() => metadata,
@@ -134,10 +134,16 @@ mod native {
         };
 
         match record.session.as_deref() {
-            Some(run) if valid_id(run) => own != Some(run) && copy.parent().is_some_and(|folder| SessionMarker::remains(folder, run)),
-            Some(_) => true,
-            // Older and scripted runs can still identify their saved project without a session ID
-            None => record.saved_project.is_none(),
+            Some(run) if !valid_id(run) => return true,
+            Some(run) if own_run == Some(run) => return false,
+            Some(run) if copy.parent().is_some_and(|folder| SessionMarker::remains(folder, run)) => return true,
+            _ => {}
+        }
+
+        // Deferring recovery leaves the copy available until a later save covers it
+        match record.saved_project.as_deref() {
+            Some(saved) => metadata.modified().map_or(true, |time| may_hold_newer_work(time, Some(Path::new(saved)))),
+            None => record.session.is_none(),
         }
     }
 
@@ -162,35 +168,30 @@ mod native {
 
     /// The project files of `folder`, newest first; a folder not made yet holds none
     pub fn copies(folder: &Path) -> std::io::Result<Vec<AutosaveCopy>> {
-        scan_copies(folder, None)
+        scan_copies(folder, None, None)
     }
 
     /// Newer copies from the runs claimed for recovery, newest first
     pub fn recovery_copies(folder: &Path, interrupted: &HashSet<&str>) -> std::io::Result<Vec<AutosaveCopy>> {
-        scan_copies(folder, Some(interrupted))
+        scan_copies(folder, Some(interrupted), None)
     }
 
-    /// The copies in `folder` made from the saved project `project` that may hold work it lacks, newest first. A copy
-    /// this run (`own`) wrote is left out, and so is one whose run is still going and may write it again. `claimed`: the
-    /// interrupted runs this app holds for recovery, whose markers read as held
-    pub fn newer_copies_of(folder: &Path, project: &Path, own: Option<&str>, claimed: &HashSet<&str>) -> std::io::Result<Vec<AutosaveCopy>> {
-        let project = absolute(project);
-        let mut copies = scan_copies(folder, None)?;
-        copies.retain(|copy| {
-            copy.newer
-                && copy.saved_project.as_deref().is_some_and(|saved| Path::new(saved) == project)
-                && copy.session.as_deref().is_none_or(|run| own != Some(run) && (claimed.contains(run) || !SessionMarker::held(folder, run)))
-        });
-
-        Ok(copies)
+    /// The copies of `project` that may hold work its saved file lacks, newest first. The caller must still check
+    /// which runs and copy names are held by other apps before offering these candidates for recovery.
+    pub fn newer_copies_of(folder: &Path, project: &Path) -> std::io::Result<Vec<AutosaveCopy>> {
+        scan_copies(folder, None, Some(project))
     }
 
-    fn scan_copies(folder: &Path, interrupted: Option<&HashSet<&str>>) -> std::io::Result<Vec<AutosaveCopy>> {
+    fn scan_copies(folder: &Path, interrupted: Option<&HashSet<&str>>, project: Option<&Path>) -> std::io::Result<Vec<AutosaveCopy>> {
         let entries = match std::fs::read_dir(folder) {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(error) => return Err(error),
         };
+        let project_path = project.map(absolute);
+        let canonical_project = project.and_then(|path| path.canonicalize().ok());
+        let project_time = project.and_then(opened_project_time);
+        let recovery = interrupted.is_some() || project.is_some();
         let mut found: Vec<(SystemTime, AutosaveCopy)> = Vec::new();
         for entry in entries {
             let path = entry?.path();
@@ -199,8 +200,14 @@ mod native {
             }
 
             let Some(metadata) = regular_file(&path)? else { continue };
-            if interrupted.is_none() && found.len() == MAX_COPIES {
+
+            if !recovery && found.len() == MAX_COPIES {
                 return Err(std::io::Error::other(format!("more than {MAX_COPIES} autosave copies")));
+            }
+
+            let time = metadata.modified()?;
+            if project_time.is_some_and(|saved_time| time < saved_time) {
+                continue;
             }
 
             let (saved_project, session) = read_record(&path.with_extension(RECORD_EXT))?.map_or((None, None), |record| (record.saved_project, record.session));
@@ -210,9 +217,19 @@ mod native {
                 continue;
             }
 
-            let time = metadata.modified()?;
-            let newer = may_hold_newer_work(time, saved_project.as_deref().map(Path::new));
-            if interrupted.is_some() && !newer {
+            let saved_path = saved_project.as_deref().map(Path::new);
+            let newer = if let Some(project_path) = &project_path {
+                if !saved_path.is_some_and(|saved| {
+                    saved == project_path || canonical_project.as_ref().is_some_and(|project| saved.canonicalize().is_ok_and(|saved| saved == *project))
+                }) {
+                    continue;
+                }
+
+                true
+            } else {
+                may_hold_newer_work(time, saved_path)
+            };
+            if recovery && !newer {
                 continue;
             }
 
@@ -221,7 +238,7 @@ mod native {
                 return Err(std::io::Error::other(format!("more than {MAX_COPIES} autosave copies")));
             }
 
-            let version = interrupted.map(|_| copy_version(&metadata, time, session.as_deref()));
+            let version = recovery.then(|| copy_version(&metadata, time, session.as_deref()));
             let name = path.file_stem().and_then(|stem| stem.to_str()).unwrap_or_default().to_owned();
             let path = path.into_os_string().into_string().map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "autosave path is not Unicode"))?;
             let modified = DateTime::<Utc>::from(time).to_rfc3339_opts(SecondsFormat::Secs, true);
@@ -307,7 +324,18 @@ mod native {
 
     /// Only a strictly later save covers the copy, including on filesystems with coarse timestamps.
     fn may_hold_newer_work(time: SystemTime, saved_project: Option<&Path>) -> bool {
+        // A link at a recorded path could now point to an unrelated project
         saved_project.and_then(|path| written(path).ok().flatten()).is_none_or(|saved_time| time >= saved_time)
+    }
+
+    /// For an explicit open, compare with the actual file the user just loaded.
+    fn opened_project_time(path: &Path) -> Option<SystemTime> {
+        let metadata = path.metadata().ok()?;
+        if !metadata.is_file() {
+            return None;
+        }
+
+        metadata.modified().ok()
     }
 
     /// The record at `path`; None when there is none or its content is damaged, an error when it cannot be read

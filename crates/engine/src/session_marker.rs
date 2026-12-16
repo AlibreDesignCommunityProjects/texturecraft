@@ -121,19 +121,17 @@ impl SessionMarker {
 
     /// Whether the run `id` still has its marker in `folder`: it is running, or it ended unexpectedly and is not
     /// finished with
-    pub(crate) fn remains(folder: &Path, id: &str) -> bool {
+    pub fn remains(folder: &Path, id: &str) -> bool {
         valid_id(id) && folder.join(format!("{id}.{MARKER_EXT}")).is_file()
     }
 
-    /// Whether an app is holding the marker of the run `id` in `folder` right now. A marker this app has claimed
-    /// reads as held too
-    pub(crate) fn held(folder: &Path, id: &str) -> bool {
+    /// Take one interrupted run's marker if it is still present and available.
+    pub fn claim_run(folder: &Path, id: &str) -> io::Result<Option<Self>> {
         if !valid_id(id) {
-            return false;
+            return Ok(None);
         }
 
-        let Ok(file) = File::open(folder.join(format!("{id}.{MARKER_EXT}"))) else { return false };
-        matches!(file.try_lock_shared(), Err(TryLockError::WouldBlock))
+        Self::claim(folder.join(format!("{id}.{MARKER_EXT}")))
     }
 
     /// The id this run's autosave records carry

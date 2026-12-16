@@ -151,6 +151,7 @@ mod tests {
         let shape = Shape::new(settings.alpha, None, None, settings.alpha_params);
         let stamps: Vec<UvStamp> = (0..12)
             .map(|i| UvStamp {
+                clip: None,
                 center: Vec2::new(0.1 + i as f32 * 0.07, 0.3 + i as f32 * 0.04),
                 radius: 0.06,
                 angle: 0.0,
