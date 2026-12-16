@@ -454,20 +454,20 @@ pub(crate) fn overlay(app: &TextureCraftApp, ui: &Ui, rect: Rect, gizmo: &RoundG
         dashed_outline(&painter, line);
     }
     if gizmo.mode() == GizmoMode::Rotate {
-    for (axis, ring) in gizmo.rings.iter().enumerate() {
-        painter.add(egui::Shape::line(ring.clone(), Stroke::new(SHAFT_WIDTH + SHAFT_HALO_EXTRA_WIDTH, SHAFT_HALO)));
-        painter.add(egui::Shape::line(ring.clone(), Stroke::new(SHAFT_WIDTH, axis_color(axis, RoundGrab::Ring(axis)))));
-    }
-    } else if gizmo.mode() == GizmoMode::Scale {
-    for size in &gizmo.sizes {
-        let color = fill(RoundGrab::Size(size.axes));
-        match size.along {
-            Some(along) => size_arrow(&painter, size.at, along, color),
-            None => handle_dot(&painter, size.at, SIZE_DOT, color),
+        for (axis, ring) in gizmo.rings.iter().enumerate() {
+            painter.add(egui::Shape::line(ring.clone(), Stroke::new(SHAFT_WIDTH + SHAFT_HALO_EXTRA_WIDTH, SHAFT_HALO)));
+            painter.add(egui::Shape::line(ring.clone(), Stroke::new(SHAFT_WIDTH, axis_color(axis, RoundGrab::Ring(axis)))));
         }
-    }
+    } else if gizmo.mode() == GizmoMode::Scale {
+        for size in &gizmo.sizes {
+            let color = fill(RoundGrab::Size(size.axes));
+            match size.along {
+                Some(along) => size_arrow(&painter, size.at, along, color),
+                None => handle_dot(&painter, size.at, SIZE_DOT, color),
+            }
+        }
     } else {
-    move_handles(&painter, gizmo.center, gizmo.arrows, |axis| axis_color(axis, RoundGrab::Axis(axis)), fill(RoundGrab::Slide));
+        move_handles(&painter, gizmo.center, gizmo.arrows, |axis| axis_color(axis, RoundGrab::Axis(axis)), fill(RoundGrab::Slide));
     }
 }
 
@@ -525,6 +525,8 @@ pub(crate) mod tests {
     fn projection_bar_round_axes_follow_space_size_and_snap_steps() {
         let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let (mut h, _) = fill_app_with(json!({"projection": "spherical", "projectorRotation": [0.0, 0.0, 30.0]}));
+        h.state_mut().ui.projection_toolbar.grid_steps = 0.125;
+        h.state_mut().ui.projection_toolbar.angle_steps = 30.0;
         let local = gizmo(&h);
         h.key_press(egui::Key::T);
         h.key_press(egui::Key::Plus);
@@ -534,7 +536,7 @@ pub(crate) mod tests {
         assert!(tip.distance(world.center) > local.arrows[0].unwrap().distance(local.center));
         assert!((tip - world.center).normalized().dot((local.arrows[0].unwrap() - local.center).normalized()) < 0.99);
         let rect = h.state().viewport_rect;
-        let grid = h.state().ui.warp_toolbar.grid_step();
+        let grid = h.state().ui.projection_toolbar.grid_step();
         let to = tip + world.steps[0].unwrap() * (grid * 1.4);
         let (_, edit) = world.edit_with_snap(h.state(), rect, RoundGrab::Axis(0), tip, to, true).unwrap();
         let offset: [f32; 3] = serde_json::from_value(edit["offset"].clone()).unwrap();
@@ -543,7 +545,7 @@ pub(crate) mod tests {
         let start = world.center + vec2(40.0, 0.0);
         let (_, edit) = world.edit_with_snap(h.state(), rect, RoundGrab::Ring(2), start, start + vec2(0.0, 25.0), true).unwrap();
         let turn = edit["projectorRotation"][2].as_f64().unwrap() - 30.0;
-        assert!((turn.abs() - 45.0).abs() < 1e-3);
+        assert!((turn.abs() - 30.0).abs() < 1e-3);
     }
 
     #[test]
@@ -721,16 +723,16 @@ pub(crate) mod tests {
             };
 
             // A sphere's one dot scales it evenly, a cylinder's height arrow stretches it along its axis
-        show_handles(&mut harness, GizmoMode::Scale);
+            show_handles(&mut harness, GizmoMode::Scale);
             let start = gizmo(&harness);
             let axes = if kind == "spherical" { [true; 3] } else { [false, true, false] };
             let dot = start.sizes.iter().find(|size| size.axes == axes).unwrap_or_else(|| panic!("{kind}: its size handle {axes:?}")).at;
             drag_frames(&mut harness, layer, dot, start.center + (dot - start.center) * 1.5, Modifiers::NONE, true, read);
-        show_handles(&mut harness, GizmoMode::Move);
+            show_handles(&mut harness, GizmoMode::Move);
             let tip = gizmo(&harness).arrows[0].unwrap();
             let center = gizmo(&harness).center;
             drag_frames(&mut harness, layer, tip, tip + (tip - center).normalized() * 30.0, Modifiers::NONE, true, read);
-        show_handles(&mut harness, GizmoMode::Rotate);
+            show_handles(&mut harness, GizmoMode::Rotate);
             let turned = gizmo(&harness);
             let clear = |p: &&Pos2| turned.rings[..2].iter().flatten().map(|other| other.distance(**p)).fold(f32::INFINITY, f32::min);
             let on_ring = *turned.rings[2].iter().max_by(|a, b| clear(a).total_cmp(&clear(b))).unwrap();
@@ -814,6 +816,7 @@ pub(crate) mod tests {
         harness.state_mut().session.camera.yaw = 0.0;
         harness.run_steps(2);
 
+        show_handles(&mut harness, GizmoMode::Rotate);
         let front = gizmo(&harness);
 
         assert!(front.rings[0].is_empty(), "the X ring seen edge on is left out: {:?}", front.rings[0]);
@@ -1064,6 +1067,14 @@ pub(crate) mod tests {
         harness.run_steps(2);
         assert!(gizmo(&harness).sizes.len() > 1, "the projector shows");
         (harness, layer)
+    }
+
+    #[test]
+    fn projection_bar_keeps_quick_mask_brush_controls() {
+        let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (harness, _) = quick_mask_paint_app();
+        assert!(harness.query_all_by_label("Flow").any(|node| node.rect().top() < 60.0));
+        assert!(harness.query_by_label("Transform tool").is_some());
     }
 
     /// A Ctrl+drag that starts on a handle changes the brush only: the projector stays where it is
