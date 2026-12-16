@@ -6,7 +6,8 @@ struct ShadowPass {
 };
 
 @group(0) @binding(0) var<uniform> sp: ShadowPass;
-// The same texture set's height map, sampler and strength as the scene draw.
+
+// Use the same height map and sampler as the scene draw
 @group(1) @binding(3) var t_height: texture_2d<f32>;
 @group(1) @binding(9) var samp: sampler;
 

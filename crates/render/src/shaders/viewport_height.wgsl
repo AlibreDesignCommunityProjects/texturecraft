@@ -1,4 +1,4 @@
-// Draw-local parameters of the texture set whose maps are bound in group 1.
+// Draw-local parameters of the texture set whose maps are bound in group 1
 struct ViewportHeight {
     strength: f32,
     y_factor: f32,

@@ -701,8 +701,9 @@ struct ViewTargets {
     accum: wgpu::TextureView,
     /// Reads `hdr` for the accumulation blend.
     accum_bg: wgpu::BindGroup,
-    /// What `accum` holds: the frame and content revision, and the sample count.
+    /// The accumulated frame and content revision.
     history: Option<(Frame, u64)>,
+    /// The per-set overrides used by the accumulated frame.
     set_heights: Vec<ViewportHeight>,
     samples: u32,
     /// The display image (RGBA8, sRGB-encoded): post pass output, blit and read-back source.
@@ -3862,15 +3863,18 @@ impl Renderer {
     }
 
     fn bind_viewport_heights(&mut self, device: &wgpu::Device, set_heights: &[ViewportHeight], fallback: ViewportHeight) {
+        let cached_shadow_displaces = self.shadow.key.is_some_and(|(_, _, displacement, _)| f32::from_bits(displacement[0]) > 0.5);
         for (index, set) in self.sets.iter_mut().enumerate() {
             let height = set_heights.get(index).copied().unwrap_or(fallback);
             if set.height == height {
                 continue;
             }
 
-            if set.height.strength != height.strength {
+            if cached_shadow_displaces && set.height.strength != height.strength {
                 self.shadow.key = None;
             }
+
+            // Recorded draws can still reference the old uniform
             set.height = height;
             set.height_uniform = height.uniform(device);
             set.bind_group = set_bind_group(device, &self.set_bgl, &self.sampler, &set.tex, &set.height_uniform);
@@ -3890,17 +3894,16 @@ impl Renderer {
         let scene = frame.kind == ViewKind::Scene;
         let set_heights = if scene { set_heights } else { &[] };
         let taa = frame.shade.taa && scene;
-        let previous = self.views.get(&frame.view_id).and_then(|view| {
-            let (frame, revision) = view.history.as_ref()?;
-            Some((frame, *revision, view))
-        });
-        let matches = |previous: &Frame, view: &ViewTargets| previous == frame && view.set_heights.as_slice() == set_heights;
-        let changed_view = previous.is_some_and(|(frame, revision, view)| revision == rev && !matches(frame, view));
+
         let staged = self.staged_tile_revisions.as_ref().filter(|range| range.end == rev);
-        let history = previous.and_then(|(frame, revision, view)| {
-            let reusable = revision == rev || staged.is_some_and(|range| range.contains(&revision));
-            (reusable && matches(frame, view)).then_some((revision, view.samples))
+        let previous = self.views.get(&frame.view_id).and_then(|view| {
+            let (previous_frame, revision) = view.history.as_ref()?;
+            let reusable = *revision == rev || staged.is_some_and(|range| range.contains(revision));
+            let matches = reusable && previous_frame == frame && view.set_heights.as_slice() == set_heights;
+            Some((*revision, view.samples, matches))
         });
+        let changed_view = previous.is_some_and(|(revision, _, matches)| revision == rev && !matches);
+        let history = previous.and_then(|(revision, samples, matches)| matches.then_some((revision, samples)));
         let (sample, draw) = match history {
             Some((revision, _)) if revision != rev => return ViewDraw::Reused,
             Some((_, samples)) => {

@@ -97,6 +97,14 @@ fn render(h: &mut Headless, frame: &Frame, name: &str) -> Img {
     Img { w, px }
 }
 
+fn render_with_heights(headless: &mut Headless, frame: &Frame, set_heights: &[ViewportHeight]) -> Img {
+    headless.renderer.submit_view_with_heights(&headless.device, &headless.queue, frame, set_heights);
+    let (w, height, px) = headless.renderer.read_view(&headless.device, &headless.queue, frame.view_id).expect("readback");
+
+    assert_eq!([w, height], frame.size);
+    Img { w, px }
+}
+
 #[test]
 fn a_resized_view_survives_a_discarded_presentation_frame() {
     let Some((mut h, mut frame)) = setup() else { return };
@@ -308,43 +316,82 @@ fn each_3d_material_keeps_its_own_height_shading() {
         shade.view_mode = 4;
         shade.taa = false;
     });
+
     // The corners give the Sharp and Smooth kernels different slopes
     upload_height(&mut h, |x, y| [if (x / 8 + y / 8) % 2 == 0 { 0.6 } else { -0.6 }, 0.0, 0.0, 0.0]);
     let smooth = ViewportHeight { strength: 0.25, y_factor: 1.0, in_normal: true, method: HeightToNormalMethod::Smooth };
     let replace = ViewportHeight { strength: 0.75, y_factor: 1.0, in_normal: false, method: HeightToNormalMethod::Sharp };
     let heights = [smooth, replace];
-    let mut draw = |frame: &Frame, heights: [ViewportHeight; 2]| {
-        h.renderer.submit_view_with_heights(&h.device, &h.queue, frame, &heights);
-        let (w, _, px) = h.renderer.read_view(&h.device, &h.queue, frame.view_id).unwrap();
-        Img { w, px }
-    };
-    let mixed = draw(&frame, heights);
+    let mut draw = |frame: &Frame, heights: [ViewportHeight; 2]| render_with_heights(&mut h, frame, &heights);
     let first_selected = shaded(&frame, |shade| shade.height_strength = smooth.strength);
     let other_selected = shaded(&frame, |shade| {
         shade.height_in_normal = false;
         shade.height_to_normal = HeightToNormalMethod::Sharp;
-        shade.height_strength = 0.75;
+        shade.height_strength = replace.strength;
     });
+
+    let mixed = draw(&frame, heights);
     assert_same(&mixed, &draw(&first_selected, heights), "the active material's fallback does not override the drawn sets");
     assert_same(&mixed, &draw(&other_selected, heights), "changing the fallback does not change either drawn set");
 
-    // Record where each set's contribution changes while the other set keeps its settings
+    // Compare each set's response while its neighbour keeps the same settings
     let first_flat = draw(&frame, [ViewportHeight { in_normal: false, ..smooth }, replace]);
     let second_raised = draw(&frame, [smooth, ViewportHeight { in_normal: true, ..replace }]);
-    let changed = |a: &Img, b: &Img| {
-        a.px.as_chunks::<4>().0.iter().zip(b.px.as_chunks::<4>().0).map(|(a, b)| a.iter().zip(b).any(|(a, b)| a.abs_diff(*b) > 1)).collect::<Vec<_>>()
-    };
-    let first = changed(&mixed, &first_flat);
-    let second = changed(&mixed, &second_raised);
-    assert!(first.iter().any(|&touched| touched) && second.iter().any(|&touched| touched), "each material responds to its own mixing mode");
-    assert!(first.iter().zip(second).any(|(&a, b)| a && !b), "the first material changes independently of the second");
-
-    for settings in [ViewportHeight { method: HeightToNormalMethod::Sharp, ..smooth }, ViewportHeight { strength: 0.05, ..smooth }] {
-        let edited = draw(&frame, [settings, replace]);
-        assert!(changed(&mixed, &edited).into_iter().any(|touched| touched), "each height setting affects its set even when the frame is unchanged");
-        let hidden = Frame { visible: vec![false, true], ..frame.clone() };
-        assert_same(&draw(&hidden, heights), &draw(&hidden, [settings, replace]), "the other material keeps its normal");
+    let pixel_changed = |before: &[u8; 4], after: &[u8; 4]| before.iter().zip(after).any(|(before, after)| before.abs_diff(*after) > 1);
+    let mut changed_only = [false; 2];
+    for ((base, first), second) in mixed.px.as_chunks::<4>().0.iter().zip(first_flat.px.as_chunks::<4>().0).zip(second_raised.px.as_chunks::<4>().0) {
+        let first_changed = pixel_changed(base, first);
+        let second_changed = pixel_changed(base, second);
+        changed_only[0] |= first_changed && !second_changed;
+        changed_only[1] |= second_changed && !first_changed;
     }
+
+    assert!(changed_only.into_iter().all(|changed| changed), "each material responds independently to its own mixing mode");
+
+    let hidden = Frame { visible: vec![false, true], ..frame.clone() };
+    let other_material = draw(&hidden, heights);
+    for settings in [
+        ViewportHeight { method: HeightToNormalMethod::Sharp, ..smooth },
+        ViewportHeight { strength: 0.05, ..smooth },
+        ViewportHeight { y_factor: 0.5, ..smooth },
+    ] {
+        // Restore the full view before editing so the height change alone must invalidate it
+        draw(&frame, heights);
+        let edited = draw(&frame, [settings, replace]);
+
+        assert!(mixed.px.iter().zip(&edited.px).any(|(before, after)| before.abs_diff(*after) > 1), "the height setting affects its set in an unchanged frame");
+        assert_same(&other_material, &draw(&hidden, [settings, replace]), "the other material keeps its normal");
+    }
+}
+
+#[test]
+fn a_height_edit_updates_the_shadow_on_the_other_material() {
+    let Some(gpu) = Headless::for_required_tests() else { return };
+    let (mut headless, frame) = setup_scene(gpu);
+    upload_height_to_sets(&mut headless, &[0], |_, _| [0.8, 0.0, 0.0, 0.0]);
+    let unshadowed = shaded(&frame, |shade| {
+        shade.light = LIGHT;
+        shade.taa = false;
+        shade.displacement = true;
+        shade.height_strength = 0.0;
+    });
+    let shadowed = shaded(&unshadowed, |shade| shade.shadows = true);
+    let flat = ViewportHeight { strength: 0.0, y_factor: 1.0, in_normal: false, method: HeightToNormalMethod::Sharp };
+    let raised = ViewportHeight { strength: 1.0, ..flat };
+
+    let flat_unshadowed = render_with_heights(&mut headless, &unshadowed, &[flat, flat]);
+    let flat_shadowed = render_with_heights(&mut headless, &shadowed, &[flat, flat]);
+    let raised_shadowed = render_with_heights(&mut headless, &shadowed, &[raised, flat]);
+    let raised_unshadowed = render_with_heights(&mut headless, &unshadowed, &[raised, flat]);
+
+    // On pixels unchanged by the geometry edit, only the shadow can cause the extra darkening
+    let pixels = |image: &Img, offset| image.px[offset..offset + 3].iter().map(|&channel| i32::from(channel)).sum::<i32>();
+    let shadow_grew = (0..flat_unshadowed.px.len()).step_by(4).any(|offset| {
+        let flat_lit = pixels(&flat_unshadowed, offset);
+        let raised_lit = pixels(&raised_unshadowed, offset);
+        (flat_lit - raised_lit).abs() <= 1 && pixels(&flat_shadowed, offset) - pixels(&raised_shadowed, offset) > 12
+    });
+    assert!(shadow_grew, "raising the ball changes its shadow on the unmoved pedestal");
 }
 
 #[test]

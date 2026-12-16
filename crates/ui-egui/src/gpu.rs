@@ -1872,6 +1872,7 @@ const MASK_VIEW_BLANK: [u8; 4] = [38, 38, 38, 255];
 /// Paint callback for one view.
 pub struct ViewCallback {
     pub frame: Frame,
+    /// Height settings in project texture-set order for a scene frame.
     pub set_heights: Vec<ViewportHeight>,
     /// Scene changes, applied by the first view drawn this frame.
     pub sync: Mutex<Option<SceneSync>>,
@@ -2060,16 +2061,16 @@ impl CallbackTrait for ViewCallback {
 
         // Also installs (or rejects) full-size textures WebGPU answered for since last frame
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(diagnostics) = &gpu.diagnostics {
-            let started = crate::now_ms();
-            let draw = gpu.renderer.submit_view_with_heights(device, queue, &self.frame, &self.set_heights);
+        let draw_timing = gpu.diagnostics.as_ref().map(|diagnostics| (diagnostics, crate::now_ms()));
+        let draw = gpu.renderer.submit_view_with_heights(device, queue, &self.frame, &self.set_heights);
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some((diagnostics, started)) = draw_timing {
             let (bytes, _) = gpu.renderer.material_cache_diagnostics();
             diagnostics.lock().unwrap_or_else(PoisonError::into_inner).record_draw(draw, crate::now_ms() - started, bytes);
-        } else {
-            gpu.renderer.submit_view_with_heights(device, queue, &self.frame, &self.set_heights);
         }
         #[cfg(target_arch = "wasm32")]
-        gpu.renderer.submit_view_with_heights(device, queue, &self.frame, &self.set_heights);
+        let _ = draw;
+
         gpu.report_cache_usage();
         let failed = gpu.renderer.take_memory_failures();
         if !failed.is_empty() {
