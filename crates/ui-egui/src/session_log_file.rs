@@ -104,17 +104,10 @@ impl SessionLogFile {
 mod tests {
     use super::*;
 
-    fn temp_log() -> SessionLogFile {
-        let dir = std::env::temp_dir().join(format!("texturecraft-session-log-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join(format!("{}.txt", chrono::Utc::now().timestamp_nanos_opt().unwrap()));
-        SessionLogFile::new(path).unwrap()
-    }
-
-    fn remove_log(file: SessionLogFile) {
-        let path = file.path.clone();
-        drop(file);
-        std::fs::remove_file(path).unwrap();
+    fn temp_log() -> (tempfile::TempDir, SessionLogFile) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = SessionLogFile::new(dir.path().join("log.txt")).unwrap();
+        (dir, file)
     }
 
     #[test]
@@ -140,7 +133,7 @@ mod tests {
 
     #[test]
     fn log_file_keeps_messages_after_panel_clear_and_across_projects() {
-        let mut file = temp_log();
+        let (_dir, mut file) = temp_log();
         let mut log = SessionLog::new();
         log.push("first".into());
         file.sync(1, &log).unwrap();
@@ -155,12 +148,11 @@ mod tests {
         let text = file.text().unwrap();
         assert_eq!(text.matches("first").count(), 1);
         assert!(text.contains("second") && text.contains("new project"));
-        remove_log(file);
     }
 
     #[test]
     fn usd_warnings_keep_scene_names_out_of_the_run_log_and_export() {
-        let mut file = temp_log();
+        let (_dir, mut file) = temp_log();
         let mut log = SessionLog::new();
         log.warn(texturecraft_engine::log::USD_SOURCE, "Missing /PrivateChair\n/PrivateTable");
         log.warn("Importer", "Other warning");
@@ -188,12 +180,11 @@ mod tests {
             assert!(!text.contains("PrivateChair") && !text.contains("PrivateTable"));
         }
         assert!(log[0].contains("PrivateChair") && log[0].contains("PrivateTable"));
-        remove_log(file);
     }
 
     #[test]
     fn removing_the_tail_does_not_hide_an_earlier_timestamp_append() {
-        let mut file = temp_log();
+        let (_dir, mut file) = temp_log();
         let mut pending = SessionLog::new();
         pending.push("deferred message".into());
 
@@ -211,12 +202,11 @@ mod tests {
         for message in ["deferred message", "kept message", "removed tail"] {
             assert_eq!(text.matches(message).count(), 1, "{message}");
         }
-        remove_log(file);
     }
 
     #[test]
     fn removing_an_earlier_timestamp_tail_does_not_replay_the_survivors() {
-        let mut file = temp_log();
+        let (_dir, mut file) = temp_log();
         let mut pending = SessionLog::new();
         pending.push("removed tail".into());
 
@@ -233,6 +223,5 @@ mod tests {
         let text = file.text().unwrap();
         assert_eq!(text.matches("kept message").count(), 1);
         assert_eq!(text.matches("removed tail").count(), 1);
-        remove_log(file);
     }
 }
