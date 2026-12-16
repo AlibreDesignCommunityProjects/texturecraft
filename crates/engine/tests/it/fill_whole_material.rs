@@ -63,6 +63,35 @@ fn material_blend_paints_and_exports_one_weight_and_survives_reload() {
 }
 
 #[test]
+fn material_blend_resets_transmission_where_steel_covers_glass() {
+    let mut s = session();
+    execute(&mut s, "material.blend", &json!({"base": "glass", "overlay": "steel"})).unwrap();
+    s.update();
+    let transmission = |s: &Session| s.caches[0].composite.value(Channel::Transmission, 64, 64)[0];
+    assert!(transmission(&s) > 0.99);
+    for value in [0.5, 1.0] {
+        execute(&mut s, "tool.material", &json!({"maskValue": value})).unwrap();
+        execute(&mut s, "tool.brush", &json!({"size": 20, "hardness": 100})).unwrap();
+        execute(&mut s, "tool.strokeUv", &json!({"points": [[0.5, 0.5], [0.5, 0.5]]})).unwrap();
+        s.update();
+        assert!((transmission(&s) - (1.0 - value)).abs() < 0.01, "transmission at {value} is {}", transmission(&s));
+    }
+}
+
+#[test]
+fn material_blend_survives_reenabling_metallic_and_the_export_weight() {
+    let mut s = session();
+    execute(&mut s, "material.blend", &json!({"base": "steel", "overlay": "copper"})).unwrap();
+    execute(&mut s, "mask.invertBackground", &json!({})).unwrap();
+    for channel in [Channel::Metallic, Channel::BlendingMask] {
+        execute(&mut s, "textureSet.channel.remove", &json!({"channel": channel.id()})).unwrap();
+        execute(&mut s, "textureSet.channel.add", &json!({"channel": channel.id()})).unwrap();
+        s.update();
+        assert!(s.caches[0].composite.value(channel, 64, 64)[0] > 0.99, "{channel:?}");
+    }
+}
+
+#[test]
 fn material_blend_rejects_invalid_materials_and_active_strokes_before_adding_channels() {
     let mut s = session();
     let before = s.doc.project.clone();
