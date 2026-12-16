@@ -74,6 +74,39 @@ fn linked_layers_navigate_across_sets_from_both_ends_without_an_edit() {
 }
 
 #[test]
+fn linked_layers_keep_polygon_fill_controls_while_editing_the_quick_mask() {
+    let (mut h, instance, source) = instance_harness(false);
+    let source_card = format!("Steel {}", set_name(&h, source));
+    let session = &mut h.state_mut().session;
+    let history = session.history_labels();
+    execute(session, "viewport.quickMask.toggleEdit", &json!({})).unwrap();
+    execute(session, "tool.polygonFill", &json!({})).unwrap();
+    let visible_only = session.tool.fill_visible_only;
+    h.run_steps(SETTLE_FRAMES);
+
+    h.get_by_role_and_label(Role::Button, &source_card);
+    h.get_by_label("Hit-test");
+    h.get_by_role_and_label(Role::CheckBox, "Visible polygons only").focus();
+    h.run_steps(SETTLE_FRAMES);
+    h.key_press(egui::Key::Space);
+    h.run_steps(SETTLE_FRAMES);
+    assert_ne!(h.state().session.tool.fill_visible_only, visible_only);
+
+    h.get_by_label("Blending").scroll_to_me();
+    h.run_steps(SETTLE_FRAMES);
+    h.get_by_label("Blending").click();
+    h.run_steps(SETTLE_FRAMES);
+    h.get_by_role_and_label(Role::Label, "Opacity");
+
+    execute(&mut h.state_mut().session, "viewport.quickMask.toggleEdit", &json!({})).unwrap();
+    h.run_steps(SETTLE_FRAMES);
+    h.get_by_role_and_label(Role::Button, &source_card);
+    assert!(h.query_by_label("Hit-test").is_none());
+    assert_eq!(h.state().session.selected_layer(), Some(instance));
+    assert_eq!(h.state().session.history_labels(), history);
+}
+
+#[test]
 fn linked_layers_row_buttons_reopen_properties_for_the_clicked_layer() {
     use texturecraft_ui_egui::docking::Panel;
 

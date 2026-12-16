@@ -1844,13 +1844,9 @@ pub(crate) fn properties_contents(app: &mut TextureCraftApp, ui: &mut Ui) {
         return;
     }
 
+    let layer_properties_complete =
+        app.session.target == StackTarget::Content && app.session.selected_layer().is_some_and(|id| crate::instance_properties::linked_layers(app, ui, id));
     let selected = app.session.selected_layer();
-    if app.session.target == StackTarget::Content
-        && let Some(layer) = selected
-        && crate::instance_properties::linked_layers(app, ui, layer)
-    {
-        return;
-    }
     let tool = app.session.tool.tool;
     let tool_usable = app.session.tool_usable(tool);
     let tokens = Tokens::get(ui.ctx());
@@ -1858,6 +1854,9 @@ pub(crate) fn properties_contents(app: &mut TextureCraftApp, ui: &mut Ui) {
     match (selected.and_then(|id| app.session.project().layers.get(&id)), app.session.target) {
         // Polygon fill keeps its own settings on any target it can fill
         _ if tool == Tool::PolygonFill && tool_usable => legacy_body(ui, |ui| polygon_fill_properties(app, ui)),
+
+        // The list replaces an instance's layer settings, but tools can still edit the quick mask
+        _ if layer_properties_complete => {}
         (Some(layer), StackTarget::Effect(effect)) if mask_fill_of(&app.session.doc.project, effect).is_some() => {
             let layer_id = layer.id;
             mask_fill_properties(app, ui, layer_id, effect);
