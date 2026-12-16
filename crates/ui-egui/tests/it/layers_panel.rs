@@ -1145,6 +1145,7 @@ fn layer_edge_drag_scrolls_both_ways_and_stops_outside_the_list() {
     h.hover_at(bottom);
     h.run_steps(5);
     let moving = row(&h).top();
+    assert!(h.ctx.has_requested_repaint(), "a stationary pointer must keep the list moving");
     h.run_steps(16);
     assert!(row(&h).top() < moving - first.height(), "holding still reveals lower rows");
 
@@ -1194,9 +1195,39 @@ fn layer_edge_drag_moves_to_a_previously_hidden_row_in_one_undo_step() {
     h.drop_at(at);
     h.run_steps(3);
     assert_eq!(h.state().session.history_labels().len(), history + 1);
-    let target_id = original[original.len() - 15];
+    let target_id = original.iter().copied().find(|id| h.state().session.doc.project.layers[id].name == "Move 5").unwrap();
     let moved = stack(&h);
     assert!(moved.windows(2).any(|pair| pair == [target_id, *original.last().unwrap()]));
     execute(&mut h.state_mut().session, "edit.undo", &Value::Null).unwrap();
     assert_eq!(stack(&h), original);
+}
+
+#[test]
+fn layer_edge_drag_accepts_effects_and_shelf_materials() {
+    for from_shelf in [false, true] {
+        let (mut h, _) = harness();
+        let s = &mut h.state_mut().session;
+        for index in 0..15 {
+            execute(s, "layer.add.paint", &json!({"name": format!("Edge {index}")})).unwrap();
+        }
+        let layer = s.selected_layer().unwrap();
+        execute(s, "effect.add.filter", &json!({"target":"content","filter":"invert","name":"Edge filter"})).unwrap();
+        execute(s, "layer.select", &json!({"layer":layer.0})).unwrap();
+        h.run_steps(SETTLE_FRAMES);
+        click_selected_content_thumbnail(&mut h);
+        let row = h.get_by_label("Edge 14").rect();
+        let start = if from_shelf {
+            let first = texturecraft_engine::materials::MATERIALS.iter().filter(|m| !m.smart).min_by_key(|m| m.label.to_lowercase()).unwrap();
+            h.get_all_by_label(first.label).next().unwrap().rect().center()
+        } else {
+            h.get_by_label("Edge filter").rect().center()
+        };
+        h.drag_at(start);
+        h.run_steps(2);
+        h.hover_at(start + egui::vec2(12.0, 12.0));
+        h.run_steps(2);
+        h.hover_at(egui::pos2(row.center().x, properties_top(&h) - 16.0));
+        h.run_steps(10);
+        assert!(h.get_by_label("Edge 14").rect().top() < row.top(), "from shelf: {from_shelf}");
+    }
 }
