@@ -367,9 +367,7 @@ mod tests {
     fn mixed_tile_resolution_keeps_stored_path_handles_under_the_pointer() {
         let mut s = udim_session();
         execute(&mut s, "tool.path", &json!({"uvPoints": [[0.75, 0.5], [0.875, 0.5]], "commit": true})).unwrap();
-        let first = |s: &Session| {
-            s.doc.project.layers.values().flat_map(|l| &l.content_effects).find_map(|e| s.paths(e.id)).unwrap()[0].points[0]
-        };
+        let first = |s: &Session| s.doc.project.layers.values().flat_map(|l| &l.content_effects).find_map(|e| s.paths(e.id)).unwrap()[0].points[0];
         assert_eq!(first(&s), [0.75, 0.5, 0.0]);
         execute(&mut s, "textureSet.tile.resolution", &json!({"tile": 1002, "resolution": 128})).unwrap();
         assert_eq!(first(&s), [0.625, 0.25, 0.0]);

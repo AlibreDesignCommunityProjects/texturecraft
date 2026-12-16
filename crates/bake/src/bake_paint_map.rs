@@ -59,7 +59,15 @@ impl BakePaintMap {
     }
 
     /// Paint points in the full 2D grid, clipping each dab to the packed parts of the map.
-    pub fn paint_tiles(&mut self, points: &[Vec2], radius: f32, value: f32, hardness: f32, strength: f32, layout: &texturecraft_core::BlockScales) -> Result<(), BakeError> {
+    pub fn paint_tiles(
+        &mut self,
+        points: &[Vec2],
+        radius: f32,
+        value: f32,
+        hardness: f32,
+        strength: f32,
+        layout: &texturecraft_core::BlockScales,
+    ) -> Result<(), BakeError> {
         let ok = radius.is_finite() && radius > 0.0 && value.is_finite() && hardness.is_finite() && strength.is_finite();
         if !ok || points.iter().any(|p| !p.is_finite()) {
             return Err(BakeError::Invalid("the bake brush needs finite numbers and a radius above 0".into()));

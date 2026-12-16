@@ -39,7 +39,9 @@ impl UvStrokeState {
         let radius = settings.uv_stamp_radius(pressure);
         let step = stamp_step(settings, radius);
         let angle = match self.last {
-            Some(previous) if settings.follow_path && uv != previous => settings.angle + ((previous.y - uv.y) * height_over_width).atan2(uv.x - previous.x).to_degrees() - 90.0,
+            Some(previous) if settings.follow_path && uv != previous => {
+                settings.angle + ((previous.y - uv.y) * height_over_width).atan2(uv.x - previous.x).to_degrees() - 90.0
+            }
             _ => settings.angle,
         };
         let (start, segment, mut distance) = match self.last.replace(uv) {

@@ -136,11 +136,7 @@ fn paint(session: &mut Session, parameters: &Value, target: BakePaintTarget) -> 
 
     let layout = session.doc.project.texture_set(texture_set)?.block_scales();
     let mixed = !layout.layout().2.is_empty();
-    let points = if mixed {
-        points.into_iter().map(|p| Vec2::from_array(layout.view_uv(p.to_array(), p.to_array()))).collect()
-    } else {
-        points
-    };
+    let points = if mixed { points.into_iter().map(|p| Vec2::from_array(layout.view_uv(p.to_array(), p.to_array()))).collect() } else { points };
     session.edit_merging(label, boolp(parameters, "continue") == Some(true), |session| {
         // Default to the Normal map so skew edits show in the rebake
         let first_skew = target == BakePaintTarget::Skew && !session.doc.bake_paint.contains_key(&(texture_set, target));
