@@ -216,6 +216,9 @@ fn to_all_sets(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn to_selected_sets(s: &mut Session, p: &Value) -> Result<Value> {
     const COMMAND: &str = "layer.instantiateSets";
+    if p.get("layer").is_some_and(|layer| !layer.is_u64()) {
+        return Err(bad(COMMAND, "`layer` must be an unsigned integer ID"));
+    }
     let id = layer_param(s, COMMAND, p)?;
     let (from, _, _) = s.doc.project.locate(id).ok_or_else(|| bad(COMMAND, "layer not in a stack"))?;
     let sets = p["textureSets"].as_array().filter(|sets| !sets.is_empty()).ok_or_else(|| bad(COMMAND, "choose at least one destination texture set"))?;

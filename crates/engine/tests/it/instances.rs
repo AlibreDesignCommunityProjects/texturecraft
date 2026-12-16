@@ -138,6 +138,25 @@ fn cycles_are_refused_and_removed_sources_detach() {
 }
 
 #[test]
+fn instance_targets_use_the_selection_only_when_layer_is_omitted() {
+    let mut s = session();
+    let other = s.selected_layer().unwrap();
+    let selected = id(execute(&mut s, "layer.add.fill", &json!({})).unwrap(), "layer");
+    let before = s.doc.project.clone();
+    let history = s.history_labels();
+    for invalid in [json!(other.0.to_string()), Value::Null, json!(false), json!(-1), json!(other.0 as f64 + 0.25), json!([]), json!({})] {
+        assert!(execute(&mut s, "layer.instantiateSets", &json!({"layer":invalid, "textureSets":[1]})).is_err());
+        assert_eq!(s.doc.project, before);
+        assert_eq!(s.history_labels(), history);
+        assert_eq!(s.selected_layer(), Some(selected));
+    }
+
+    let made = execute(&mut s, "layer.instantiateSets", &json!({"textureSets":[1]})).unwrap();
+    let instance = LayerId(made["layers"][0].as_u64().unwrap());
+    assert_eq!(s.doc.project.layer(instance).unwrap().instance_source(), Some(selected));
+}
+
+#[test]
 fn instance_targets_validate_the_whole_list_and_undo_together() {
     let mut mesh = primitives::material_ball();
     mesh.materials.push("Extra".into());
