@@ -134,8 +134,25 @@ fn post_effect_edits_update_the_finished_cpu_render_and_saved_pixels() {
     let png = app.render.encode_shown_png().unwrap();
     assert_eq!(craft_image_codecs::decode(&png).unwrap().to_rgba8(), app.render.shown.as_ref().unwrap().2);
 
+    let failed = super::display(&app).effects;
+    let effect_error = || Err(super::FrameError::Effects(failed, "injected effect allocation failure".into()));
+    *job.lock().unwrap() = Some(effect_error());
+    context.run_ui(Default::default(), |ui| super::show_cpu(&mut app, ui, rect)).drop_without_applying_deltas();
+    assert!(app.render.effect_error(failed).is_some());
+    assert!(Arc::ptr_eq(&job, &app.render.job.as_ref().unwrap().latest), "a post-processing failure must keep the finished render");
+
     texturecraft_engine::execute(&mut app.session, "display.set", &serde_json::json!({"postEffects": false})).unwrap();
     frame(&mut app);
+    assert_eq!(app.render.shown.as_ref().unwrap().2, baseline);
+    let current = super::display(&app).effects;
+    assert!(app.render.effect_error(current).is_none());
+    assert!(app.render.effect_error(failed).is_some(), "a round trip to failed settings can reveal the failure even if native requests coalesce");
+    assert!(Arc::ptr_eq(&job, &app.render.job.as_ref().unwrap().latest), "changing effects recovers without tracing again");
+
+    *job.lock().unwrap() = Some(effect_error());
+    context.run_ui(Default::default(), |ui| super::show_cpu(&mut app, ui, rect)).drop_without_applying_deltas();
+    assert!(app.render.effect_error(current).is_none(), "a late failure cannot invalidate the frame for new settings");
+    assert!(app.render.effect_error(failed).is_some(), "a late failure remains associated with the settings that produced it");
     assert_eq!(app.render.shown.as_ref().unwrap().2, baseline);
 }
 
@@ -254,10 +271,17 @@ fn post_effect_edits_update_the_finished_gpu_render_and_readback() {
         let commands = render.renderer.write().update_buffers(&render.device, &render.queue, &mut encoder, &jobs, &screen);
         render.queue.submit(commands.into_iter().chain([encoder.finish()]));
     };
+    let trace_work = || {
+        let renderer = render.renderer.read();
+        let trace = renderer.callback_resources.get::<super::TraceState>().unwrap();
+        (trace.resets, trace.sampling_passes)
+    };
     app.ui.render.max_samples = 1;
     app.ui.render.denoise = true;
     draw_gpu(&mut app, &context, 0.0).drop_without_applying_deltas();
     draw(&mut app, MOTION_SETTLE_S + 0.1);
+    let before_edit = trace_work();
+    assert_eq!(before_edit, (1, 1), "the initial callback resets and traces");
     let view = app.render.gpu.as_ref().unwrap();
     assert_eq!(view.status.lock().unwrap().samples, 1);
     let (_, _, before) = super::Readback::blocking(&render.device, &render.queue, &view.out).unwrap();
@@ -270,6 +294,7 @@ fn post_effect_edits_update_the_finished_gpu_render_and_readback() {
     let view = app.render.gpu.as_ref().unwrap();
     assert_eq!(view.key, key, "effect edits keep the accumulation");
     assert_eq!(app.render.samples, 1, "there is no frame at zero samples");
+    assert_eq!(trace_work(), before_edit, "the edited callback neither resets nor traces again");
     let (_, _, shown) = super::Readback::blocking(&render.device, &render.queue, &view.out).unwrap();
     assert!(shown[0] < before[0], "effect edits refresh the output texture after sampling ends");
     let read = view.read.lock().unwrap();

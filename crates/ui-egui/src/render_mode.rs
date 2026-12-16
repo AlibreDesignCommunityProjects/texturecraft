@@ -30,12 +30,14 @@ use crate::TextureCraftApp;
 use crate::i18n::{n_, tr, trf};
 use crate::theme::Tokens;
 
+mod frame_error;
 mod frame_floor;
 mod motion;
 mod spp_control;
 #[cfg(test)]
 mod tests;
 
+use frame_error::FrameError;
 use motion::Motion;
 use spp_control::{SppControl, rescale_spp};
 
@@ -51,7 +53,7 @@ struct Frame {
 impl Frame {
     fn from_finished(image: &TraceImage, effects: TraceEffects) -> FrameResult {
         let [width, height] = image.size();
-        let rgba = image.try_rgba8(effects).map_err(|error| error.to_string())?;
+        let rgba = image.try_rgba8(effects).map_err(|error| FrameError::resolving(effects, error.to_string()))?;
         Ok(Frame { width, height, rgba, samples: image.samples(), effects })
     }
 }
@@ -68,7 +70,7 @@ struct Work {
 
 impl Work {
     fn frame(&self) -> FrameResult {
-        let rgba = self.tracer.try_rgba8(&self.display).map_err(|error| error.to_string())?;
+        let rgba = self.tracer.try_rgba8(&self.display).map_err(|error| FrameError::resolving(self.display.effects, error.to_string()))?;
         Ok(Frame { width: self.tracer.width, height: self.tracer.height, rgba, samples: self.tracer.samples, effects: self.display.effects })
     }
 
@@ -114,7 +116,7 @@ impl Work {
     }
 }
 
-type FrameResult = Result<Frame, String>;
+type FrameResult = Result<Frame, FrameError>;
 
 /// The running CPU render of one scene state.
 struct Job {
@@ -263,6 +265,10 @@ struct TraceState {
     resolved: Option<(u32, TraceEffects)>,
     /// When the tracer last took in changed textures (egui time, seconds).
     last_sync: f64,
+    #[cfg(test)]
+    resets: u32,
+    #[cfg(test)]
+    sampling_passes: u32,
 }
 
 /// Traced geometry and the key of what it was built from.
@@ -279,6 +285,8 @@ pub struct RenderView {
     /// until the scene changes (the CPU does not redo GPU work).
     gpu_failure: Option<(String, String)>,
     cpu_error: Option<(String, String)>,
+    /// The last effect resolve failure. It is visible only while those settings are selected.
+    cpu_effect_error: Option<(TraceEffects, String)>,
     texture: Option<TextureHandle>,
     motion: Motion,
     shown: Option<(u32, u32, Vec<u8>)>,
@@ -481,7 +489,7 @@ fn start(app: &TextureCraftApp, ctx: &egui::Context, key: String, size: (u32, u3
                         return false;
                     }
 
-                    let failed = frame.is_err();
+                    let failed = matches!(&frame, Err(FrameError::Render(_)));
                     *out.lock().unwrap_or_else(PoisonError::into_inner) = Some(frame);
                     ctx.request_repaint();
                     !failed
@@ -490,8 +498,20 @@ fn start(app: &TextureCraftApp, ctx: &egui::Context, key: String, size: (u32, u3
                 while !stop.load(Ordering::Acquire) {
                     work.display.effects = requested();
                     let Some(frame) = work.step() else { break };
+                    let failed_effects = match &frame {
+                        Err(FrameError::Effects(effects, _)) => Some(*effects),
+                        _ => None,
+                    };
                     if !publish(frame) {
                         return;
+                    }
+                    // Keep the accumulation while waiting for a different effect setting
+                    if let Some(failed) = failed_effects {
+                        while requested() == failed {
+                            if stop.load(Ordering::Acquire) || requests.recv().is_err() {
+                                return;
+                            }
+                        }
                     }
                 }
 
@@ -503,19 +523,19 @@ fn start(app: &TextureCraftApp, ctx: &egui::Context, key: String, size: (u32, u3
                 let image = match work.finish() {
                     Ok(image) => image,
                     Err(error) => {
-                        publish(Err(error));
+                        publish(Err(FrameError::Render(error)));
                         return;
                     }
                 };
-                let mut shown = requested();
-                if stop.load(Ordering::Acquire) || !publish(Frame::from_finished(&image, shown)) {
+                let mut attempted = requested();
+                if stop.load(Ordering::Acquire) || !publish(Frame::from_finished(&image, attempted)) {
                     return;
                 }
 
                 while requests.recv().is_ok() && !stop.load(Ordering::Acquire) {
                     let effects = requested();
-                    if effects != shown {
-                        shown = effects;
+                    if effects != attempted {
+                        attempted = effects;
                         if !publish(Frame::from_finished(&image, effects)) {
                             return;
                         }
@@ -548,6 +568,7 @@ fn show_cpu(app: &mut TextureCraftApp, ui: &mut Ui, rect: Rect) {
     if !prepare_cpu_materials(&mut app.session, false) {
         app.render.job = None;
         app.render.shown = None;
+        app.render.cpu_effect_error = None;
         paint(ui, rect, app.render.texture.as_ref().map(TextureHandle::id));
         ctx.request_repaint();
         return;
@@ -567,6 +588,7 @@ fn show_cpu(app: &mut TextureCraftApp, ui: &mut Ui, rect: Rect) {
         app.render.job = None;
         app.render.shown = None;
         app.render.samples = 0;
+        app.render.cpu_effect_error = None;
         match start(app, &ctx, render_key.clone(), size) {
             Ok(job) => app.render.job = Some(job),
             Err(error) => {
@@ -582,13 +604,19 @@ fn show_cpu(app: &mut TextureCraftApp, ui: &mut Ui, rect: Rect) {
     if let Some(job) = app.render.job.as_mut() {
         let effects_changed = job.effects != effects;
         job.effects = effects;
-        #[cfg(not(target_arch = "wasm32"))]
         if effects_changed {
-            *job.requested_effects.lock().unwrap_or_else(PoisonError::into_inner) = effects;
-            let _ = job.wake.try_send(());
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                *job.requested_effects.lock().unwrap_or_else(PoisonError::into_inner) = effects;
+                let _ = job.wake.try_send(());
+            }
+            #[cfg(target_arch = "wasm32")]
+            if app.render.cpu_effect_error.as_ref().is_some_and(|(failed, _)| *failed == effects) {
+                app.render.cpu_effect_error = None;
+            }
         }
         #[cfg(target_arch = "wasm32")]
-        {
+        if app.render.cpu_effect_error.as_ref().is_none_or(|(failed, _)| *failed != effects) {
             let mut updated = None;
             if let Some(work) = job.work.as_mut() {
                 work.display.effects = effects;
@@ -596,11 +624,14 @@ fn show_cpu(app: &mut TextureCraftApp, ui: &mut Ui, rect: Rect) {
                 if work.tracer.samples < work.max_samples {
                     ctx.request_repaint();
                 } else if let Some(work) = job.work.take() {
-                    updated = Some(work.finish().and_then(|image| {
-                        let frame = Frame::from_finished(&image, effects)?;
-                        job.finished = Some(image);
-                        Ok(frame)
-                    }));
+                    updated = Some(match work.finish() {
+                        Ok(image) => {
+                            let frame = Frame::from_finished(&image, effects);
+                            job.finished = Some(image);
+                            frame
+                        }
+                        Err(error) => Err(FrameError::Render(error)),
+                    });
                 }
             } else if effects_changed && let Some(image) = &job.finished {
                 updated = Some(Frame::from_finished(image, effects));
@@ -613,7 +644,13 @@ fn show_cpu(app: &mut TextureCraftApp, ui: &mut Ui, rect: Rect) {
         if let Some(result) = latest {
             let frame = match result {
                 Ok(frame) => frame,
-                Err(error) => {
+                Err(FrameError::Effects(failed, error)) => {
+                    // Native requests can coalesce away a change before the worker sees it
+                    app.render.cpu_effect_error = Some((failed, error));
+                    paint(ui, rect, app.render.texture.as_ref().map(TextureHandle::id));
+                    return;
+                }
+                Err(FrameError::Render(error)) => {
                     app.render.cpu_error = Some((render_key, error));
                     app.render.job = None;
                     app.render.shown = None;
@@ -638,6 +675,9 @@ fn show_cpu(app: &mut TextureCraftApp, ui: &mut Ui, rect: Rect) {
             }
             if app.render.samples != frame.samples {
                 app.render.elapsed = now - job.started;
+            }
+            if app.render.cpu_effect_error.as_ref().is_some_and(|(failed, _)| *failed == frame.effects) {
+                app.render.cpu_effect_error = None;
             }
             app.render.samples = frame.samples;
             app.render.shown = Some((frame.width, frame.height, frame.rgba));
@@ -713,6 +753,7 @@ fn show_gpu(app: &mut TextureCraftApp, ui: &Ui, rect: Rect) -> bool {
     if app.render.gpu.is_none() {
         app.render.job = None;
         app.render.cpu_error = None;
+        app.render.cpu_effect_error = None;
         app.render.texture = None;
         app.render.shown = None;
     }
@@ -962,6 +1003,10 @@ impl TraceCallback {
         }
         if (sync_textures && tracer.sync_materials(device, queue, encoder, renderer)?) || state.key != self.key {
             tracer.reset(device, encoder, self.size.0, self.size.1)?;
+            #[cfg(test)]
+            {
+                state.resets += 1;
+            }
             state.key.clone_from(&self.key);
             state.resolved = None;
         }
@@ -969,6 +1014,10 @@ impl TraceCallback {
         let samples = tracer.samples();
         if samples < self.max_samples {
             tracer.pass(device, queue, encoder, &self.camera, &self.settings, self.spp.min(self.max_samples - samples));
+            #[cfg(test)]
+            {
+                state.sampling_passes += 1;
+            }
         }
         let output = (tracer.samples(), self.display.effects);
         if state.resolved != Some(output) {
@@ -997,7 +1046,17 @@ impl CallbackTrait for TraceCallback {
     ) -> Vec<wgpu::CommandBuffer> {
         let state = match resources.remove::<TraceState>() {
             Some(trace_state) => Ok(trace_state),
-            None => GpuTracer::new(device).map(|tracer| TraceState { tracer, scene: None, key: String::new(), resolved: None, last_sync: f64::MIN }),
+            None => GpuTracer::new(device).map(|tracer| TraceState {
+                tracer,
+                scene: None,
+                key: String::new(),
+                resolved: None,
+                last_sync: f64::MIN,
+                #[cfg(test)]
+                resets: 0,
+                #[cfg(test)]
+                sampling_passes: 0,
+            }),
         };
         let result = state.and_then(|mut trace_state| {
             let render_result = match resources.get_mut::<crate::gpu::GpuState>() {
@@ -1079,8 +1138,10 @@ fn overlay(app: &mut TextureCraftApp, ui: &mut Ui, rect: Rect, on_gpu: bool) {
             (false, true) => n_("Done on GPU: {n} / {max} samples, {s} s"),
             (false, false) => n_("Done on CPU: {n} / {max} samples, {s} s"),
         };
-        let status = match &app.render.cpu_error {
-            Some((_, error)) if !on_gpu => trf("CPU render failed: {error}", &[("error", error)]),
+        let effects = display(app).effects;
+        let cpu_error = app.render.cpu_error.as_ref().map(|(_, error)| error).or_else(|| app.render.effect_error(effects));
+        let status = match cpu_error {
+            Some(error) if !on_gpu => trf("CPU render failed: {error}", &[("error", error)]),
             _ => trf(template, &[("n", &app.render.samples), ("max", &max), ("s", &format!("{:.1}", app.render.elapsed))]),
         };
         let line = ui.label(RichText::new(status).size(STATUS_FONT_PT).color(tokens.text_dim));
@@ -1102,13 +1163,10 @@ fn overlay(app: &mut TextureCraftApp, ui: &mut Ui, rect: Rect, on_gpu: bool) {
         if app.render_state.as_ref().is_some_and(|rs| GpuTracer::supported(&rs.device)) {
             ui.checkbox(&mut app.ui.render.cpu, tr("Render on the CPU")).on_hover_text(tr("Path trace on the processor instead of the graphics card (slower)"));
         }
+        let cpu_ready = cpu_error.is_none() && app.render.shown.is_some() && app.render.shown_effects == Some(effects);
         ui.horizontal(|ui| {
             let saving = app.render.gpu.as_ref().is_some_and(|g| !matches!(*g.read.lock().unwrap_or_else(PoisonError::into_inner), Read::Idle));
-            let ready = if on_gpu {
-                app.render.samples > 0 && !saving
-            } else {
-                app.render.cpu_error.is_none() && app.render.shown.is_some() && app.render.shown_effects == Some(display(app).effects)
-            };
+            let ready = if on_gpu { app.render.samples > 0 && !saving } else { cpu_ready };
             if ui.add_enabled(ready, egui::Button::new(tr("Save render..."))).clicked() {
                 match app.render.gpu.as_ref().filter(|_| on_gpu) {
                     Some(g) => *g.read.lock().unwrap_or_else(PoisonError::into_inner) = Read::Wanted,
@@ -1152,6 +1210,10 @@ fn save(app: &mut TextureCraftApp, png: Option<Vec<u8>>) {
 }
 
 impl RenderView {
+    fn effect_error(&self, effects: TraceEffects) -> Option<&String> {
+        self.cpu_effect_error.as_ref().filter(|(failed, _)| *failed == effects).map(|(_, error)| error)
+    }
+
     fn encode_shown_png(&mut self) -> Option<Vec<u8>> {
         let (width, height, pixels) = self.shown.take()?;
         let image = craft_image_codecs::Image::from_u8(width, height, craft_image_codecs::ChannelLayout::Rgba, pixels).ok()?;

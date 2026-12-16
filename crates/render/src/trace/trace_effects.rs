@@ -90,7 +90,7 @@ fn bright_pass(color: Vec3, exposure: f32) -> Vec3 {
     color * (soft.max(brightness - BLOOM_THRESHOLD) / brightness.max(BLOOM_EPSILON))
 }
 
-fn bloom(size: [u32; 2], exposure: f32, pixel: &impl Fn(usize) -> TracePixel) -> Result<Vec<Vec3>, TryReserveError> {
+fn bloom(size: [u32; 2], exposure: f32, pixel: &(impl Fn(usize) -> TracePixel + Sync)) -> Result<Vec<Vec3>, TryReserveError> {
     let sizes = bloom_sizes(size);
     let mut levels: [Vec<Vec3>; BLOOM_LEVELS] = std::array::from_fn(|_| Vec::new());
     for (level, dims) in sizes.into_iter().enumerate() {
