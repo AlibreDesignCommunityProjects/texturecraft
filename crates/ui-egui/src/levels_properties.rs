@@ -30,15 +30,7 @@ pub(crate) fn levels_properties(app: &mut TextureCraftApp, ui: &mut Ui, layer: &
 
     let shows_colors = is_content && channel.kind() == ChannelKind::Color;
     let project_id = app.session.project_id;
-    let display_id = egui::Id::unique(("levels_display", effect_id.0));
-    let mut display = if shows_colors {
-        ui.data(|data| data.get_temp::<(u64, LevelsDisplay)>(display_id))
-            .filter(|(project, _)| *project == project_id)
-            .map(|(_, view)| view)
-            .unwrap_or_default()
-    } else {
-        LevelsDisplay::Luminance
-    };
+    let mut display = if shows_colors { app.levels_tabs.selected(&app.session, effect_id) } else { LevelsDisplay::Luminance };
 
     // Effect IDs can repeat when a command batch replaces the project between frames
     let editor_owner = egui::Id::unique(("levels_owner", project_id, effect_id, channel));
@@ -66,6 +58,7 @@ pub(crate) fn levels_properties(app: &mut TextureCraftApp, ui: &mut Ui, layer: &
     PropertySheet::show(ui, ("levels_sheet", effect_id.0), |sheet| {
         let target = if is_content { affects_name(levels.affects) } else { tr("Mask").to_string() };
         sheet.section(&trf("Levels - {target}", &[("target", &target)]), false);
+
         if is_content && let (Some(Some(picked)), _) = sheet.dropdown(tr("Affects"), levels.affects, &choices, affects_name, None) {
             app.histograms.cancel_auto();
             app.run("effect.set", json!({"effect": effect_id.0, "affects": picked.id()}));
@@ -99,7 +92,7 @@ pub(crate) fn levels_properties(app: &mut TextureCraftApp, ui: &mut Ui, layer: &
             sheet.ui.data_mut(|data| data.insert_temp(pending_display_id, Some((editor_owner, view))));
             sheet.ui.ctx().request_repaint();
         } else if let (Some(view), None) = (next_display, focused_field) {
-            sheet.ui.data_mut(|data| data.insert_temp(display_id, (project_id, view)));
+            app.levels_tabs.remember(layer.id, effect_id, view);
             if edit.is_none() {
                 display = view;
                 edited = curve_for(view);
@@ -117,9 +110,10 @@ pub(crate) fn levels_properties(app: &mut TextureCraftApp, ui: &mut Ui, layer: &
             app.histograms.cancel_auto();
         }
 
-        let current_curve = curve_for(display);
-        let input_range = (current_curve.in_low, current_curve.in_high);
-        let apply_auto = app.histograms.take_auto(display, input_range);
+        let live_curve = curve_for(display);
+        let destination_bounds = (live_curve.in_low, live_curve.in_high);
+        let apply_auto = app.histograms.take_auto(display, destination_bounds);
+
         let mut clamp = levels.clamp;
         let (reset, auto, invert) = (tr("Reset"), tr("Auto"), tr("Invert"));
         let buttons = [(reset, edited != LevelsCurve::default()), (auto, auto_range.is_some() || counts_pending), (invert, true)];
@@ -137,7 +131,7 @@ pub(crate) fn levels_properties(app: &mut TextureCraftApp, ui: &mut Ui, layer: &
         let auto_range = auto_range.filter(|_| !input_changed);
         match (action, auto_range) {
             (Some(AUTO_ACTION), None) if counts_pending || input_changed => {
-                app.histograms.request_auto(&app.session, request, display, input_range);
+                app.histograms.request_auto(&app.session, request, display, destination_bounds);
                 sheet.ui.ctx().request_repaint();
             }
             (Some(RESET_ACTION), _) => edited = LevelsCurve::default(),
@@ -145,6 +139,7 @@ pub(crate) fn levels_properties(app: &mut TextureCraftApp, ui: &mut Ui, layer: &
             (Some(INVERT_ACTION), _) => std::mem::swap(&mut edited.out_low, &mut edited.out_high),
             _ => {}
         }
+
         if action.is_some() {
             edit = Some(false);
         }

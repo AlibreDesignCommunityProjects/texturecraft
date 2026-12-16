@@ -43,8 +43,7 @@ mod tests {
     use super::*;
     use serde_json::json;
     use texturecraft_engine::{
-        compose::EffectHistogram,
-        core::{Channel, EffectKind, LayerId},
+        core::{Channel, LayerId},
         execute,
         geom::primitives,
     };
@@ -82,9 +81,11 @@ mod tests {
         histograms.job = Some(HistogramJob::new(Arc::new(AtomicBool::new(false)), result, schedule));
         send.send(Err("transient histogram error".into())).unwrap();
         histograms.collect();
+
         histograms.request_auto(&session, request, LevelsDisplay::Luminance, (0.0, 1.0));
         let previous_revision = session.revision;
         execute(&mut session, "layer.add.fill", &json!({})).unwrap();
+
         assert_ne!(session.revision, previous_revision);
         assert!(request.snapshot(&session).is_some_and(|(input, _)| Some(&input) == histograms.input.as_ref()));
 
@@ -97,69 +98,120 @@ mod tests {
         assert!(histograms.take_auto(LevelsDisplay::Luminance, (0.0, 1.0)));
         assert!(clipped_frame(&mut histograms, &session));
         assert!(!histograms.take_auto(LevelsDisplay::Luminance, (0.0, 1.0)));
+
         execute(&mut session, "effect.set", &json!({"effect":levels,"visible":false})).unwrap();
 
         assert!(!clipped_frame(&mut histograms, &session));
     }
 
-    #[test]
-    fn pending_auto_only_applies_to_unchanged_destination_bounds() {
-        let cases = [
-            (LevelsDisplay::Colors, json!({"inHigh": 0.75}), false),
-            (LevelsDisplay::Red, json!({"rgb": {"red": {"inHigh": 0.75}}}), false),
-            (LevelsDisplay::Red, json!({"rgb": {"blue": {"outLow": 0.3}}}), true),
-            (LevelsDisplay::Colors, json!({"inHigh": 1.0}), true),
-        ];
+    #[cfg(not(target_arch = "wasm32"))]
+    mod delayed_auto {
+        use super::*;
+        use crate::TextureCraftApp;
+        use egui::accesskit::Role;
+        use egui_kittest::{Harness, kittest::Queryable};
+        use serde_json::Value;
+        use texturecraft_engine::{compose::EffectHistogram, core::EffectKind};
 
-        for (display, mut edit, should_apply) in cases {
+        fn check_delayed_auto(display: LevelsDisplay, mut params: Value, should_apply: bool) {
+            let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let mut session = Session::new_project("Levels", primitives::plane(1.0, 1), "builtin:plane", None, 128).unwrap();
             execute(&mut session, "layer.add.fill", &json!({})).unwrap();
-            let effect = execute(&mut session, "effect.add.levels", &json!({"target": "content"})).unwrap()["effect"].as_u64().unwrap();
-            execute(&mut session, "effect.set", &json!({"effect": effect, "rgb": {"red": {"outLow": 0.2}}})).unwrap();
-            let effect = LayerId(effect);
-            let request = match display.component() {
-                Some(_) => HistogramRequest::Levels(effect, Channel::BaseColor),
-                None => HistogramRequest::CombinedLevels(effect, Channel::BaseColor),
+            let added = execute(&mut session, "effect.add.levels", &json!({"target": "content", "rgb": {"red": {"outLow": 0.2}}})).unwrap();
+            let effect = LayerId(added["effect"].as_u64().unwrap());
+            let (owner, _) = session.doc.project.effect(effect).unwrap();
+            execute(&mut session, "layer.select", &json!({"layer": owner.0, "target": effect.0})).unwrap();
+
+            let mut harness = Harness::builder()
+                .with_size(egui::vec2(1600.0, 960.0))
+                .with_context_setup(crate::framework::install_headless)
+                .build_eframe(|context| TextureCraftApp::new(context, session));
+            harness.run_steps(4);
+            let request = if display == LevelsDisplay::Red {
+                harness.get_by_role_and_label(Role::RadioButton, "R, modified").click_accesskit();
+                harness.run_steps(2);
+                HistogramRequest::Levels(effect, Channel::BaseColor)
+            } else {
+                HistogramRequest::CombinedLevels(effect, Channel::BaseColor)
             };
-            let input_range = |session: &Session| {
+            let input_bounds = |session: &Session| {
                 let EffectKind::Levels(levels) = &session.doc.project.effect(effect).unwrap().1.kind else {
                     panic!("expected a Levels effect");
                 };
+
                 let curve = display.component().map_or_else(|| levels.combined(), |component| levels.rgb[component]);
                 (curve.in_low, curve.in_high)
             };
 
-            // Hold the result until the control command edits the live effect
-            let mut histograms = Histograms::default();
-            histograms.checked = Some(HistogramStamp::new(&session, request));
-            histograms.input = request.snapshot(&session).map(|(input, _)| input);
+            // Hold the worker result until the live effect has been edited
+            let app = harness.state_mut();
+            let (input, _) = request.snapshot(&app.session).unwrap();
             let (send, result) = mpsc::channel();
-            #[cfg(not(target_arch = "wasm32"))]
-            let schedule = ();
-            #[cfg(target_arch = "wasm32")]
-            let schedule = schedule_count(|| {}).unwrap();
-            histograms.job = Some(HistogramJob::new(Arc::new(AtomicBool::new(false)), result, schedule));
-            histograms.request_auto(&session, request, display, input_range(&session));
+            app.histograms = Histograms::default();
+            app.histograms.checked = Some(HistogramStamp::new(&app.session, request));
+            app.histograms.input = Some(input);
+            app.histograms.job = Some(HistogramJob::new(Arc::new(AtomicBool::new(false)), result, ()));
+            harness.run_steps(1);
 
-            edit["effect"] = json!(effect.0);
-            let revision = session.revision;
-            execute(&mut session, "effect.set", &edit).unwrap();
-            assert_ne!(session.revision, revision);
-            let (_, snapshot) = request.snapshot_if_changed(&session, histograms.input.as_ref()).unwrap();
-            assert!(snapshot.is_none(), "these edits do not change the sampled input");
+            harness.get_by_role_and_label(Role::Button, "Auto").click_accesskit();
+            harness.run_steps(1);
+
+            params["effect"] = json!(effect.0);
+            let app = harness.state_mut();
+            let revision = app.session.revision;
+            execute(&mut app.session, "effect.set", &params).unwrap();
+            let edited_bounds = input_bounds(&app.session);
+            let (_, snapshot) = request.snapshot_if_changed(&app.session, app.histograms.input.as_ref()).unwrap();
+
+            assert_ne!(app.session.revision, revision);
+            assert!(snapshot.is_none(), "the edit must leave the sampled input valid");
+
             let mut histogram = EffectHistogram::new(HISTOGRAM_BUCKETS, true);
             histogram.add_color([0.25, 0.4, 0.6]);
-            send.send(Ok(Some(PanelHistogram::Levels(histogram.clone())))).unwrap();
+            send.send(Ok(Some(PanelHistogram::Levels(histogram)))).unwrap();
+            harness.run_steps(1);
 
-            let mut output = egui::Context::default().run_ui(Default::default(), |ui| {
-                ui.set_clip_rect(egui::Rect::NOTHING);
-                assert!(matches!(histograms.show(&session, ui, request), Some(PanelHistogram::Levels(counts)) if counts == &histogram));
-            });
-            output.textures_delta.clear();
+            if should_apply {
+                let (low, high) = input_bounds(&harness.state().session);
+                assert!(low > edited_bounds.0 && high < edited_bounds.1, "Auto should fit the available counts");
+            } else {
+                assert_eq!(input_bounds(&harness.state().session), edited_bounds, "delayed Auto overwrote a newer edit");
 
-            let current_range = input_range(&session);
-            assert_eq!(histograms.take_auto(display, current_range), should_apply, "{display:?}: {edit}");
-            assert!(!histograms.take_auto(display, current_range), "a pending Auto can apply only once");
+                harness.get_by_role_and_label(Role::Button, "Auto").click_accesskit();
+                harness.run_steps(1);
+
+                let (low, high) = input_bounds(&harness.state().session);
+                assert!(low > edited_bounds.0 && high < edited_bounds.1, "explicit retry should reuse the counts");
+            }
+
+            let session = &mut harness.state_mut().session;
+            execute(session, "edit.undo", &Value::Null).unwrap();
+
+            assert_eq!(input_bounds(session), edited_bounds);
+
+            harness.run_steps(2);
+
+            assert_eq!(input_bounds(&harness.state().session), edited_bounds, "the completed request should not reapply Auto after undo");
+        }
+
+        #[test]
+        fn combined_auto_preserves_newer_input_bounds() {
+            check_delayed_auto(LevelsDisplay::Colors, json!({"inHigh": 0.75}), false);
+        }
+
+        #[test]
+        fn red_auto_preserves_newer_input_bounds() {
+            check_delayed_auto(LevelsDisplay::Red, json!({"rgb": {"red": {"inHigh": 0.75}}}), false);
+        }
+
+        #[test]
+        fn red_auto_accepts_an_unrelated_component_edit() {
+            check_delayed_auto(LevelsDisplay::Red, json!({"rgb": {"blue": {"outLow": 0.3}}}), true);
+        }
+
+        #[test]
+        fn combined_auto_accepts_an_edit_with_unchanged_input_bounds() {
+            check_delayed_auto(LevelsDisplay::Colors, json!({"inHigh": 1.0}), true);
         }
     }
 
@@ -172,6 +224,7 @@ mod tests {
         let request = HistogramRequest::Levels(LayerId(levels), Channel::BaseColor);
         let mut histograms = Histograms::default();
         histograms.request_auto(&session, request, LevelsDisplay::Luminance, (0.0, 1.0));
+
         execute(&mut session, "mask.invertBackground", &json!({})).unwrap();
 
         let context = egui::Context::default();
