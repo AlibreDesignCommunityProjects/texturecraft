@@ -98,7 +98,7 @@ fn cpu_fixture(rows: impl Iterator<Item = [[f32; 4]; 4]>) -> Tracer {
     let mut tracer = Tracer::new(width, height);
     tracer.samples = SAMPLES;
     for (pixel, [hit, albedo, normal, environment]) in tracer.acc.iter_mut().zip(rows) {
-        let rgb = |[r, g, b, _]| Vec3::new(r, g, b);
+        let rgb = |[r, g, b, _]: [f32; 4]| Vec3::new(r, g, b);
         *pixel = Px { hit: rgb(hit), hit_lum2: hit[3], albedo: rgb(albedo), normal: rgb(normal), depth: normal[3], env: rgb(environment), hits: albedo[3] };
     }
     tracer
