@@ -1,7 +1,8 @@
 //! Choose the other texture sets that should share a layer's content.
 
 use serde_json::json;
-use texturecraft_engine::core::LayerId;
+use texturecraft_engine::Session;
+use texturecraft_engine::core::{Layer, LayerId};
 
 use crate::TextureCraftApp;
 use crate::i18n::{tr, trf};
@@ -15,22 +16,49 @@ pub struct InstanceTargets {
     project: u64,
     mesh: u64,
     layer: LayerId,
+    source: LayerId,
     from: usize,
     sets: Vec<(usize, String)>,
     chosen: Vec<bool>,
 }
 
+impl InstanceTargets {
+    /// A set index can change meaning, and flattening an instance keeps its row ID
+    /// while changing the layer that new instances would draw.
+    fn current_source<'a>(&self, session: &'a Session) -> Option<&'a Layer> {
+        let project = &session.doc.project;
+        if !session.project_open
+            || self.project != session.project_id
+            || self.mesh != session.mesh_id
+            || project.locate(self.layer)?.0 != self.from
+            || !project.texture_sets.iter().map(|s| (s.material, &s.name)).eq(self.sets.iter().map(|(id, name)| (*id, name)))
+        {
+            return None;
+        }
+
+        project.content_layer(self.layer).filter(|layer| layer.id == self.source)
+    }
+}
+
 pub(crate) fn open(app: &mut TextureCraftApp, layer: LayerId) {
+    // A second menu request can arrive before the next frame validates the picker.
+    if app.ui.windows.instance_targets.as_ref().and_then(|picker| picker.current_source(&app.session)).is_some() {
+        return;
+    }
+
+    app.ui.windows.instance_targets = None;
     let project = &app.session.doc.project;
     let Some((from, _, _)) = project.locate(layer) else { return };
+    let Some(source) = project.content_layer(layer) else { return };
     if project.texture_sets.len() < 2 {
         return;
     }
-    // Repeated menu requests must keep the pending source and destination choices.
-    app.ui.windows.instance_targets.get_or_insert_with(|| InstanceTargets {
+
+    app.ui.windows.instance_targets = Some(InstanceTargets {
         project: app.session.project_id,
         mesh: app.session.mesh_id,
         layer,
+        source: source.id,
         from,
         sets: project.texture_sets.iter().map(|set| (set.material, set.name.clone())).collect(),
         chosen: (0..project.texture_sets.len()).map(|i| i != from).collect(),
@@ -39,17 +67,15 @@ pub(crate) fn open(app: &mut TextureCraftApp, layer: LayerId) {
 
 pub(crate) fn show(app: &mut TextureCraftApp, ctx: &egui::Context) {
     let Some(mut picker) = app.ui.windows.instance_targets.take() else { return };
-    let project = &app.session.doc.project;
-    // A changed mesh or set order can give an old index a different meaning
-    if !app.session.project_open
-        || picker.project != app.session.project_id
-        || picker.mesh != app.session.mesh_id
-        || project.locate(picker.layer).map(|(ts, _, _)| ts) != Some(picker.from)
-        || !project.texture_sets.iter().map(|s| (s.material, &s.name)).eq(picker.sets.iter().map(|(id, name)| (*id, name)))
-    {
+    let Some(source) = picker.current_source(&app.session) else {
+        if app.session.project_open && picker.project == app.session.project_id {
+            app.toast(tr("The source layer or texture sets changed. Choose the destinations again."), true);
+            app.announce_latest_toast();
+        }
         return;
-    }
-    let Some(source) = project.content_layer(picker.layer) else { return };
+    };
+
+    let project = &app.session.doc.project;
     let mut open = true;
     let (mut apply, mut cancel) = (false, false);
     crate::windows::dialog(ctx, DIALOG_ID, tr("Instantiate across texture sets"), &mut open).show(ctx, |ui| {
@@ -91,7 +117,9 @@ pub(crate) fn show(app: &mut TextureCraftApp, ctx: &egui::Context) {
     });
     if apply {
         let sets: Vec<_> = picker.chosen.iter().enumerate().filter_map(|(i, &v)| v.then_some(i)).collect();
-        app.run("layer.instantiateSets", json!({"layer": picker.layer.0, "textureSets": sets}));
+        if app.run("layer.instantiateSets", json!({"layer": picker.layer.0, "textureSets": sets})).is_none() {
+            app.ui.windows.instance_targets = Some(picker);
+        }
     } else if open && !cancel {
         app.ui.windows.instance_targets = Some(picker);
     }

@@ -49,7 +49,9 @@ row, with the channels drawn by its source.
 
 `layer.instantiateSets {layer?, textureSets: [indices]}` creates linked instances on top of
 the chosen texture sets in one undo step. Supply distinct zero-based indices excluding
-the source layer's set. The reply lists the new layer IDs in texture set order in `layers`.
+the source layer's set. An explicit `layer` can belong to a different set, even when
+the active set has no selection. Omitting `layer` requires a selected layer.
+The reply lists the new layer IDs in texture set order in `layers`.
 The original `layer.instantiateAll` still targets every other set.
 
 `layer.flatten {layer}` on a folder replies with a new fill layer above it holding the folder's

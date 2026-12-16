@@ -12,7 +12,7 @@ use texturecraft_core::{
 use texturecraft_formats::DecodedImage;
 use texturecraft_texel::{TILE, TileImage, from_u16, from_u16_signed, linear_to_srgb, to_u16};
 
-use crate::commands::{CommandSpec, bad, boolp, has_layer, layer_param};
+use crate::commands::{CommandSpec, always, bad, boolp, has_layer, layer_param};
 use crate::flatten_device::DeviceError;
 use crate::flatten_plan::FlattenPlan;
 use crate::session::{Document, StackTarget};
@@ -56,7 +56,8 @@ pub fn specs() -> Vec<CommandSpec> {
             [],
             None,
             "{layer?, textureSets: [indices]} — one linked instance on top of each distinct destination, excluding the source set, in one undo step",
-            has_layer,
+            // An explicit source can be in another set even when the active set has no selection.
+            always,
             to_selected_sets
         ),
     ]

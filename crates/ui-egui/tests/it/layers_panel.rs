@@ -519,6 +519,90 @@ fn instance_targets_distinguish_sets_with_duplicate_names() {
 }
 
 #[test]
+fn instance_targets_reopen_after_a_set_rename_in_the_same_control_batch() {
+    let (mut h, source) = harness();
+    h.state_mut().ui.prefs.language = "en".into();
+    let ctx = h.ctx.clone();
+    let to = 1 - h.state().session.ts();
+    let menu = json!({"id": "layer.instantiateAll"});
+    let control = texturecraft_ui_egui::control::handle;
+    assert_eq!(control(h.state_mut(), &ctx, "ui.menu.invoke", &menu)["ok"], true);
+    h.run_steps(SETTLE_FRAMES);
+    h.get_by_label("Select none").click();
+    h.run_steps(3);
+
+    // Both requests arrive before the next frame.
+    let rename = json!({"id":"textureSet.rename", "params":{"ts":to, "name":"New trim"}});
+    assert_eq!(control(h.state_mut(), &ctx, "command.run", &rename)["ok"], true);
+    assert_eq!(control(h.state_mut(), &ctx, "ui.menu.invoke", &menu)["ok"], true);
+    h.run_steps(SETTLE_FRAMES);
+    h.get_by_role_and_label(egui::Role::CheckBox, &format!("{}. New trim", to + 1));
+    h.get_by_label("Create instances").click();
+    h.run_steps(SETTLE_FRAMES);
+    let project = &h.state().session.doc.project;
+    let created = *project.texture_sets[to].stack.last().unwrap();
+    assert_eq!(project.layer(created).unwrap().instance_source(), Some(source));
+}
+
+#[test]
+fn instance_targets_cancel_when_flatten_rebinds_the_same_row() {
+    let (mut h, _) = harness();
+    h.state_mut().ui.prefs.language = "en".into();
+    let ctx = h.ctx.clone();
+    let s = &mut h.state_mut().session;
+    let source = id(execute(s, "layer.add.fill", &json!({})).unwrap(), "layer");
+    let row = LayerId(id(execute(s, "layer.instance", &json!({"layer":source})).unwrap(), "layer"));
+    let to = 1 - s.ts();
+    let before = s.doc.project.texture_sets[to].stack.clone();
+    texturecraft_ui_egui::menus::invoke(h.state_mut(), &ctx, "layer.instantiateAll");
+    h.run_steps(SETTLE_FRAMES);
+    h.get_by_label("Create instances");
+
+    let flatten = json!({"id":"layer.flatten", "params":{"layer":row.0}});
+    let reply = texturecraft_ui_egui::control::handle(h.state_mut(), &ctx, "command.run", &flatten);
+    assert_eq!(reply["ok"], true, "{reply}");
+    h.run_steps(SETTLE_FRAMES);
+    let project = &h.state().session.doc.project;
+    assert_eq!(project.content_layer(row).unwrap().id, row);
+    assert!(h.query_by_label("Create instances").is_none());
+    let notice = h.get_by_label_contains("Choose the destinations again");
+    assert_eq!(notice.accesskit_node().live(), egui::accesskit::Live::Polite);
+    assert_eq!(project.texture_sets[to].stack, before);
+}
+
+#[test]
+fn instance_targets_keep_the_source_when_the_active_set_has_no_selection() {
+    let (mut h, source) = harness();
+    h.state_mut().ui.prefs.language = "en".into();
+    let ctx = h.ctx.clone();
+    let from = h.state().session.ts();
+    let to = 1 - from;
+    let s = &mut h.state_mut().session;
+    execute(s, "textureSet.select", &json!({"ts":to})).unwrap();
+    let selected = s.selected_layer().unwrap();
+    execute(s, "layer.select", &json!({"layer":selected.0, "toggle":true})).unwrap();
+    execute(s, "textureSet.select", &json!({"ts":from})).unwrap();
+    texturecraft_ui_egui::menus::invoke(h.state_mut(), &ctx, "layer.instantiateAll");
+    h.run_steps(SETTLE_FRAMES);
+
+    let switch = json!({"id":"textureSet.select", "params":{"ts":to}});
+    let reply = texturecraft_ui_egui::control::handle(h.state_mut(), &ctx, "command.run", &switch);
+    assert_eq!(reply["ok"], true, "{reply}");
+    h.run_steps(3);
+    let s = &mut h.state_mut().session;
+    assert_eq!(s.selected_layer(), None);
+    assert!(execute(s, "layer.instantiateSets", &json!({"textureSets":[to]})).is_err());
+    let history = s.history_labels();
+    h.get_by_label("Create instances").click();
+    h.run_steps(SETTLE_FRAMES);
+    let s = &h.state().session;
+    assert_eq!(s.ts(), to);
+    let created = *s.doc.project.texture_sets[to].stack.last().unwrap();
+    assert_eq!(s.doc.project.layer(created).unwrap().instance_source(), Some(source));
+    assert_eq!(s.history_labels().len(), history.len() + 1);
+}
+
+#[test]
 fn instance_targets_escape_and_mesh_changes_cancel_without_editing() {
     let (mut h, _) = harness();
     let history = h.state().session.history_labels();
