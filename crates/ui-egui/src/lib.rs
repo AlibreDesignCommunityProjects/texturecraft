@@ -896,7 +896,11 @@ impl TextureCraftApp {
 
         self.scene_log_id = Some(self.session.log_id);
         self.toasts.retain(|toast| !toast.scene_warning);
-        let mut details = self.session.log.entries().iter()
+        let mut details = self
+            .session
+            .log
+            .entries()
+            .iter()
             .filter(|entry| entry.source == texturecraft_engine::log::USD_SOURCE)
             .flat_map(|entry| "\n• ".chars().chain(entry.message.chars()))
             .peekable();
