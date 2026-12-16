@@ -1073,7 +1073,9 @@ pub(crate) mod tests {
     fn projection_bar_keeps_quick_mask_brush_controls() {
         let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let (harness, _) = quick_mask_paint_app();
-        assert!(harness.query_all_by_label("Flow").any(|node| node.rect().top() < 60.0));
+        assert!(harness.output().shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == "Flow" && text.pos.y < harness.state().viewport_rect.top() && shape.clip_rect.contains(text.pos))
+        }));
         assert!(harness.query_by_label("Transform tool").is_some());
     }
 
