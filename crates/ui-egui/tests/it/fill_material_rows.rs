@@ -110,10 +110,15 @@ fn fill_channel_controls_choose_which_channel_an_anchor_reads() {
     let (mut h, lower) = app_with_fill(json!({}));
     let anchor = h.state_mut().run("effect.add.anchor", json!({"layer": lower.0, "target": "content"})).unwrap()["effect"].as_u64().unwrap();
     let layer = LayerId(h.state_mut().run("layer.add.fill", json!({})).unwrap()["layer"].as_u64().unwrap());
-    h.state_mut().run("layer.fill.set", json!({
-        "layer": layer.0, "channel": "baseColor", "solo": true, "anchor": anchor, "anchorChannel": "height",
-        "colors": [[0.0, 0.2, 0.0], [1.0, 0.0, 0.1]]
-    })).unwrap();
+    h.state_mut()
+        .run(
+            "layer.fill.set",
+            json!({
+                "layer": layer.0, "channel": "baseColor", "solo": true, "anchor": anchor, "anchorChannel": "height",
+                "colors": [[0.0, 0.2, 0.0], [1.0, 0.0, 0.1]]
+            }),
+        )
+        .unwrap();
     h.run_steps(SETTLE_FRAMES);
     click(&mut h, Role::Tab, "Material");
     let depth = undo_depth(&h);

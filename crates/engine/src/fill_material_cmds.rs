@@ -16,23 +16,24 @@ const CMD: &str = "layer.fill.material";
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(
-        "layer.fill.enableAll",
-        "Enable all fill channels",
-        [],
-        None,
-        "{layer? | effect?: content fill effect id} - enable all channels of the fill's texture set in one undo step",
-        has_layer,
-        enable_all
-    ),
-    cmd!(
-        "layer.fill.material",
-        "Set fill material",
-        [],
-        None,
-        "{layer? | effect?: content fill effect id, material: built-in material id (not a smart material) | null (back to the channels' defaults)} — sets every channel the material writes, turns those channels on and the others off; the projection stays; linked fills are rejected",
-        has_layer,
-        set_material
-    )]
+            "layer.fill.enableAll",
+            "Enable all fill channels",
+            [],
+            None,
+            "{layer? | effect?: content fill effect id} - enable all channels of the fill's texture set in one undo step",
+            has_layer,
+            enable_all
+        ),
+        cmd!(
+            "layer.fill.material",
+            "Set fill material",
+            [],
+            None,
+            "{layer? | effect?: content fill effect id, material: built-in material id (not a smart material) | null (back to the channels' defaults)} — sets every channel the material writes, turns those channels on and the others off; the projection stays; linked fills are rejected",
+            has_layer,
+            set_material
+        ),
+    ]
 }
 
 /// As when enabling each channel in the strip, preserve existing values and fill missing sources with their defaults
