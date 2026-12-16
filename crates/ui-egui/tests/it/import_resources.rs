@@ -385,6 +385,31 @@ fn a_drop_of_two_projects_and_an_image_opens_both_in_order_and_queues_the_image_
 }
 
 #[test]
+fn a_drop_waiting_for_discard_confirmation_keeps_its_image_with_the_open_request() {
+    let dir = TempDir::new("import-resources-drop-confirm");
+    let image = png(&dir, "next.png");
+    let path = dir.join("Next.tcraft");
+    let project = Session::new_project("Next", texturecraft_engine::geom::primitives::cube(1.0), "builtin:cube", None, 128).unwrap();
+    std::fs::write(&path, project.to_project_bytes().unwrap()).unwrap();
+    let mut h = app();
+    h.state_mut().session.modified = true;
+    let original = h.state().session.project_id;
+
+    h.input_mut().dropped_files = [path, image].map(dropped_path::handle).into();
+    h.run_steps(3);
+
+    assert_eq!(h.state().session.project_id, original);
+    assert!(h.state().ui.windows.import_resources.is_none());
+
+    h.get_by_label("Don't save").click();
+    h.run_steps(3);
+    super::project_loading::settle(&mut h);
+
+    assert_eq!(h.state().session.doc.project.name, "Next");
+    assert!(h.query_by_label("next.png").is_some());
+}
+
+#[test]
 fn dropped_images_belong_to_the_project_open_at_their_position_in_the_drop() {
     let dir = TempDir::new("import-resources-drop-project-switch");
     let first = png(&dir, "previous.png");

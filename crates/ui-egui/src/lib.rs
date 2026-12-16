@@ -507,9 +507,9 @@ pub struct TextureCraftApp {
     /// A project being opened or created on a worker; the open project stays as it is until it is ready.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) load_job: Option<background_load::LoadJob>,
-    /// The worker of a canceled load, until it has finished and let go of its memory.
+    /// Completion signal for a canceled worker, independent of the dropped result channel.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) stopping_load: Option<std::sync::mpsc::Receiver<texturecraft_engine::Result<Session>>>,
+    pub(crate) stopping_load: Option<std::sync::mpsc::Receiver<()>>,
     /// The unsaved-changes dialog's Save is waiting for a path or a save result.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) saving_for_prompt: bool,
@@ -774,24 +774,21 @@ impl TextureCraftApp {
         app
     }
 
+    /// Discard work and previews owned by the previous project, even if the camera poses match.
+    fn project_replaced(&mut self) {
+        self.camera_glide = None;
+        self.pbr_import = None;
+        self.resize = None;
+        #[cfg(not(target_arch = "wasm32"))]
+        self.link_imports.clear();
+        self.link_cooks.clear();
+        self.layer_panel = Default::default();
+    }
+
     /// Run an engine command, reporting errors as toasts. Returns the result on success.
     pub fn run(&mut self, id: &str, params: Value) -> Option<Value> {
-        self.run_with(id, params, None)
-    }
-
-    /// [`Self::run`] for `file.open` and `file.new` with the session a background load built:
-    /// it takes the place of the one the command would read and build itself.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn run_loaded(&mut self, id: &str, params: Value, loaded: texturecraft_engine::Session) -> Option<Value> {
-        self.run_with(id, params, Some(loaded))
-    }
-
-    fn run_with(&mut self, id: &str, params: Value, loaded: Option<texturecraft_engine::Session>) -> Option<Value> {
-        // The web build has no background loads
-        #[cfg(target_arch = "wasm32")]
-        debug_assert!(loaded.is_none());
         #[cfg(not(target_arch = "wasm32"))]
-        if loaded.is_none() && self.load_job.is_some() {
+        if self.loading() {
             self.toast(i18n::tr("A project is loading"), true);
             return None;
         }
@@ -818,27 +815,14 @@ impl TextureCraftApp {
             self.session.camera = destination;
         }
 
-        #[cfg(not(target_arch = "wasm32"))]
-        let executed = match loaded {
-            Some(next) => Ok(texturecraft_engine::file_cmds::adopt_loaded(&mut self.session, next)),
-            None => texturecraft_engine::execute(&mut self.session, id, &params),
-        };
-        #[cfg(target_arch = "wasm32")]
-        let executed = texturecraft_engine::execute(&mut self.session, id, &params);
-        match executed {
+        match texturecraft_engine::execute(&mut self.session, id, &params) {
             Ok(value) => {
                 if matches!(id, "brush.preset.store" | "brush.preset.rename" | "brush.preset.delete") {
                     self.thumbs.forget_saved_files();
                 }
 
-                // Pending work and thumbnail snapshots belong to the old project
                 if matches!(id, "file.open" | "file.new" | "file.close" | "project.new" | "project.sample") {
-                    self.pbr_import = None;
-                    self.resize = None;
-                    #[cfg(not(target_arch = "wasm32"))]
-                    self.link_imports.clear();
-                    self.link_cooks.clear();
-                    self.layer_panel = Default::default();
+                    self.project_replaced();
                 }
 
                 // Schedule the reset only when Painting or Baking draws a 2D view
@@ -1658,7 +1642,7 @@ impl eframe::App for TextureCraftApp {
         }
         shelf_updates::tick(self, ctx);
         #[cfg(not(target_arch = "wasm32"))]
-        if !self.paint_release.blocks_project_requests() {
+        if !self.paint_release.blocks_project_requests() && !self.loading() {
             self.run_file_dialog_answers();
         }
         web_files::poll(self);
@@ -1706,8 +1690,15 @@ impl eframe::App for TextureCraftApp {
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.poll_save(ctx);
+
+            if self.loading()
+                && (crate::framework::take_window_cancel(ctx) || ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)))
+            {
+                self.cancel_load();
+                ctx.request_repaint();
+            }
+
             self.poll_load(ctx);
-            self.block_input_while_loading(ctx);
             self.autosave(ctx, now);
             autosave_notice::poll(self);
         }
@@ -1774,13 +1765,25 @@ impl eframe::App for TextureCraftApp {
             self.ui.mode = state::Mode::Painting;
         }
 
-        let background_enabled = held_dialogs::HeldDialogs::input_layer(&ctx, &self.ui.windows).is_none();
-        // Keep the dialog host interactive while background controls wait
-        ui.add_enabled_ui(background_enabled, |ui| {
+        #[cfg(not(target_arch = "wasm32"))]
+        let loading = self.loading();
+        #[cfg(target_arch = "wasm32")]
+        let loading = false;
+        let dialog_holds_input = !loading && held_dialogs::HeldDialogs::input_layer(&ctx, &self.ui.windows).is_some();
+
+        ui.add_enabled_ui(!dialog_holds_input, |ui| {
+            if loading {
+                // Keep Cancel reachable while the document and its controls wait
+                toolbar::status_bar(self, ui);
+                ui.disable();
+            }
+
             if !self.ui.hide_ui {
                 titlebar::show(self, ui);
                 banner(self, ui);
-                toolbar::status_bar(self, ui);
+                if !loading {
+                    toolbar::status_bar(self, ui);
+                }
                 toolbar::tool_shelf(self, ui);
                 self.ui.sync_mode_dock();
                 if self.ui.mode != state::Mode::Baking && self.ui.toolbar_docks {
@@ -1853,7 +1856,9 @@ impl eframe::App for TextureCraftApp {
         if self.paint_release.replay_has_more_input() && !ctx.will_discard() {
             control::poll(self, &ctx);
             #[cfg(not(target_arch = "wasm32"))]
-            self.run_file_dialog_answers();
+            if !self.loading() {
+                self.run_file_dialog_answers();
+            }
         }
 
         // A device lost while this frame ran: the host restarts before the frame is painted

@@ -10,14 +10,29 @@ use texturecraft_ui_egui::TextureCraftApp;
 const LOAD_LIMIT: Duration = Duration::from_secs(60);
 const LOAD_POLL: Duration = Duration::from_millis(20);
 
+/// Stop on the submission frame, before the next frame can adopt even a small mesh.
+pub fn step_until_submitted(h: &mut Harness<'_, TextureCraftApp>) {
+    const MAX_CLICK_FRAMES: usize = 5;
+
+    for _ in 0..MAX_CLICK_FRAMES {
+        if h.state().loading() {
+            break;
+        }
+
+        h.step();
+    }
+}
+
 /// Draw frames until the project being loaded is open, then a few more so the window shows it.
 pub fn settle(h: &mut Harness<'_, TextureCraftApp>) {
     let start = std::time::Instant::now();
+
     while h.state().loading() {
         assert!(start.elapsed() < LOAD_LIMIT, "the project did not finish loading");
         h.step();
         std::thread::sleep(LOAD_POLL);
     }
+
     h.run_steps(3);
 }
 

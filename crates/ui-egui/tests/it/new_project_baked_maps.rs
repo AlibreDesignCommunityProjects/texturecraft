@@ -98,6 +98,26 @@ fn create_imports_the_listed_maps_in_the_chosen_normal_format() {
 }
 
 #[test]
+fn creation_imports_submitted_maps_even_if_the_draft_is_reset() {
+    let dir = TempDir::new("new-project-baked-maps-reset");
+    let mut h = harness_for(&dir);
+    let paths = bake_files(&dir, &["Ball_normal.png"]);
+    add_baked_map_files(&mut h.state_mut().ui.new_project, paths);
+    h.run_steps(3);
+
+    h.get_by_label("Create").click();
+    super::project_loading::step_until_submitted(&mut h);
+    assert!(h.state().loading());
+
+    h.state_mut().ui.new_project = Default::default();
+    super::project_loading::settle(&mut h);
+
+    let session = &h.state().session;
+    assert_eq!(session.doc.project.name, "Ball");
+    assert!(session.doc.baked.get(&0).is_some_and(|baked| baked.maps.contains_key(&BakedMap::Normal)));
+}
+
+#[test]
 fn a_failed_import_keeps_the_file_list_and_created_project() {
     let dir = TempDir::new("new-project-baked-maps-failure");
     let mut h = harness_for(&dir);
@@ -143,6 +163,7 @@ fn new_project_baked_maps_snapshots() {
             eprintln!("snapshot adapter: {adapter:?}");
             TextureCraftApp::new(cc, session)
         });
+
     let dir = TempDir::new("new-project-baked-maps-snapshots");
     let mesh = dir.join("Ball.obj");
     std::fs::write(&mesh, TWO_MATERIALS).unwrap();
@@ -150,18 +171,21 @@ fn new_project_baked_maps_snapshots() {
     h.state_mut().ui.new_project.resolution = 256;
     h.state_mut().ui.new_project.file = Some(mesh.display().to_string());
     h.run_steps(6);
+
     let paths = bake_files(&dir, &["Ball_normal.png", "Base_ao.png", "Ball_notes.png"]);
     add_baked_map_files(&mut h.state_mut().ui.new_project, paths);
     h.state_mut().ui.new_project.normal_format = Some(NormalFormat::DirectX);
     h.run_steps(6);
+
     h.render().unwrap().save(output_dir.join("new-project-baked-maps.png")).unwrap();
     h.set_size(egui::vec2(1024.0, 768.0));
     h.run_steps(6);
     h.render().unwrap().save(output_dir.join("new-project-baked-maps-small.png")).unwrap();
     h.set_size(egui::vec2(1600.0, 960.0));
     h.run_steps(6);
-    h.get_by_label("Create").click();
-    h.run_steps(3);
+
+    create(&mut h);
+
     assert!(h.state().session.doc.baked[&0].maps.contains_key(&BakedMap::Normal));
     h.render().unwrap().save(output_dir.join("new-project-imported.png")).unwrap();
 
@@ -174,7 +198,9 @@ fn new_project_baked_maps_snapshots() {
 
     h.get_by_label("Cancel").click();
     h.run_steps(3);
+
     assert!(!h.state().ui.windows.new_project);
+
     texturecraft_ui_egui::menus::invoke(h.state_mut(), &ctx, "ui.newProject");
     h.run_steps(6);
 

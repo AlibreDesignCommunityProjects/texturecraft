@@ -128,8 +128,7 @@ pub(crate) fn show(app: &mut TextureCraftApp, ctx: &egui::Context) {
     }
 }
 
-/// Create the project from the form. On the desktop the mesh is read on a worker and the window
-/// stays as it is until it is ready ([`complete_create`] then finishes); true when that started.
+/// Create from the current form. On desktop, success means the worker has started.
 pub(crate) fn finish_create(app: &mut TextureCraftApp, opening_id: u64) -> bool {
     let started = app.ui.windows.new_project && app.ui.new_project.opening_id == opening_id && create_project(app);
 
@@ -165,8 +164,10 @@ pub fn create_command(new_project: &NewProject) -> Option<Value> {
 /// Start creating the project on a worker; false (with the error reported) when it did not start.
 #[cfg(not(target_arch = "wasm32"))]
 fn create_project(app: &mut TextureCraftApp) -> bool {
-    let form = Box::new(app.ui.new_project.clone());
-    create_command(&app.ui.new_project).is_some_and(|params| app.start_load("file.new", params, crate::background_load::AfterLoad::Create(form)))
+    let Some(params) = create_command(&app.ui.new_project) else { return false };
+
+    let after = crate::background_load::AfterLoad::Create(Box::new(app.ui.new_project.clone()));
+    app.start_load(params, after, Default::default())
 }
 
 /// Create the project from the mesh file's bytes picked in the browser, as `file.new` does on the

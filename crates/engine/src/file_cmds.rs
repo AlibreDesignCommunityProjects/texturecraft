@@ -791,23 +791,24 @@ mod native {
 
     /// Open a project or a mesh file.
     pub fn open_path(path: &str) -> Result<Session> {
-        let p = Path::new(path);
+        const DEFAULT_MESH_RESOLUTION_PX: u32 = 2048;
+
         if ext_of(path) == PROJECT_EXT {
             let start = Instant::now();
-            let pf = texturecraft_formats::load_project(p).map_err(fe)?;
+            let project_file = texturecraft_formats::load_project(Path::new(path)).map_err(fe)?;
             let mut log = crate::SessionLog::new();
             log.performance(format!("CPU project archive read and decoded in {} ms", start.elapsed().as_millis()));
-            let mut s = Session::from_project_file(pf)?;
-            s.log.prepend(log);
-            s.path = Some(path.to_string());
-            s.modified = false;
-            Ok(s)
+            let mut session = Session::from_project_file(project_file)?;
+            session.log.prepend(log);
+            session.path = Some(path.to_string());
+            session.modified = false;
+            Ok(session)
         } else {
-            let f = read_mesh("file.open", path)?;
-            let mut s = Session::from_mesh_bytes(&f.name, &f.bytes, 2048, &stem_of(path))?;
-            s.doc.project.mesh_path = absolute(path);
-            s.log.warnings("Importer", f.warnings);
-            Ok(s)
+            let mesh_file = read_mesh("file.open", path)?;
+            let mut session = Session::from_mesh_source(&mesh_file.name, Cow::Owned(mesh_file.bytes), DEFAULT_MESH_RESOLUTION_PX, &stem_of(path), None, false)?;
+            session.doc.project.mesh_path = absolute(path);
+            session.log.warnings("Importer", mesh_file.warnings);
+            Ok(session)
         }
     }
 
@@ -842,9 +843,9 @@ fn new_from_mesh(session: &mut Session, params: &Value) -> Result<Value> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn open(s: &mut Session, p: &Value) -> Result<Value> {
-    let next = s.load_task("file.open", p)?.run()?;
-    Ok(adopt_loaded(s, next))
+fn open(session: &mut Session, params: &Value) -> Result<Value> {
+    let next = session.load_task("file.open", params)?.run()?;
+    Ok(adopt_loaded(session, next))
 }
 
 #[cfg(not(target_arch = "wasm32"))]

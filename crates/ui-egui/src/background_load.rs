@@ -1,90 +1,50 @@
-//! Opening a project and creating one from a mesh file run on a worker, so the window keeps
-//! drawing while a large file is read, its mesh imported and its tangents computed.
-//!
-//! The open project stays visible and is not touched until the new one is ready: while the load
-//! runs, commands are refused and a layer over the window takes the pointer. Cancel drops the
-//! load, and a file that cannot be read says why; both leave the project, its undo history and its
-//! unsaved changes as they were. The control channel, the CLI and the engine keep the blocking
-//! `file.open` and `file.new`; only the desktop window starts a job.
+//! Desktop Open and New Project build a session on a worker. The current project stays
+//! visible with editing disabled. Owner control requests wait until the load settles.
+//! Cancel disconnects the result channel, so a read already in progress can finish
+//! without replacing the project or retaining the loaded session.
 
+use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::Duration;
 
 use serde_json::Value;
-use texturecraft_engine::Session;
 
 use crate::{
     TextureCraftApp,
     i18n::{tr, trf},
-    state::{Mode, NewProject},
+    state::Mode,
 };
+
+mod after_load;
+mod load_job;
+
+pub(crate) use after_load::AfterLoad;
+pub(crate) use load_job::LoadJob;
 
 /// How often a running load is looked at while nothing else repaints the window
 const LOAD_POLL_INTERVAL: Duration = Duration::from_millis(80);
 
-/// What the window does once the project is open.
-pub(crate) enum AfterLoad {
-    /// Remember the path in the recent projects and show the Painting mode.
-    Open { path: String },
-    /// The New Project form as it was when Create was pressed: close it, remember its template and
-    /// apply what it chose. The form is hidden while the mesh loads and comes back if it does not.
-    Create(Box<NewProject>),
-}
-
-/// A project being read on a worker.
-pub(crate) struct LoadJob {
-    cmd: &'static str,
-    params: Value,
-    file_name: String,
-    output: mpsc::Receiver<texturecraft_engine::Result<Session>>,
-    after: AfterLoad,
-    /// The project that was open when the load started; a different one open at the end means
-    /// something else replaced it, and the result is not adopted.
-    project_id: u64,
-    /// A failed or canceled load puts the unsaved-changes mark back when "Don't save" had cleared it.
-    restore_modified: bool,
-    /// What was dropped after the project file in the same drop, handled once the project is open.
-    rest_of_drop: Vec<std::path::PathBuf>,
-}
-
-impl LoadJob {
-    /// The text beside the progress bar.
-    pub(crate) fn label(&self) -> String {
-        let template = if self.cmd == "file.new" { "Creating {name}" } else { "Opening {name}" };
-        trf(template, &[("name", &self.file_name)])
-    }
-
-    /// Mark that a failed or canceled load must leave the project marked as having unsaved changes.
-    pub(crate) fn restore_modified_if_it_fails(&mut self) {
-        self.restore_modified = true;
-    }
-
-    /// Handle `paths`, dropped after the project this load opens, once it is open.
-    pub(crate) fn handle_after_open(&mut self, paths: impl IntoIterator<Item = std::path::PathBuf>) {
-        self.rest_of_drop.extend(paths);
-    }
-}
-
 impl TextureCraftApp {
-    /// Start reading `file.open` or `file.new` with `params` on a worker. False, with the reason
-    /// shown, when it did not start: another load is running or the parameters are refused.
-    pub(crate) fn start_load(&mut self, cmd: &'static str, params: Value, after: AfterLoad) -> bool {
-        if self.load_job.is_some() {
+    /// Validate the request, then read it on a worker. The current session remains in the window.
+    pub(crate) fn start_load(&mut self, params: Value, after: AfterLoad, remaining_paths: VecDeque<PathBuf>) -> bool {
+        if self.loading() {
             self.toast(tr("A project is already loading"), true);
             return false;
         }
 
-        // A canceled read still holds its memory until the worker is done: one at a time
-        if let Some(stopping) = &self.stopping_load {
-            if matches!(stopping.try_recv(), Err(mpsc::TryRecvError::Empty)) {
-                self.toast(tr("The canceled load is still stopping"), true);
-                return false;
-            }
-            self.stopping_load = None;
+        self.poll_stopping_load();
+        if self.stopping_load.is_some() {
+            self.toast(tr("The canceled load is still stopping"), true);
+            return false;
         }
 
         self.ui.prefs.apply_resource_limits();
-        let task = match self.session.load_task(cmd, &params) {
+        let command = match after {
+            AfterLoad::Open { .. } => "file.open",
+            AfterLoad::Create(_) => "file.new",
+        };
+        let task = match self.session.load_task(command, &params) {
             Ok(task) => task,
             Err(error) => {
                 self.toast(error.to_string(), true);
@@ -93,37 +53,50 @@ impl TextureCraftApp {
         };
 
         let file_name = task.file_name();
-        let output = crate::spawn_worker("texturecraft-load", move || task.run());
         let project_id = self.session.project_id;
-        self.load_job = Some(LoadJob { cmd, params, file_name, output, after, project_id, restore_modified: false, rest_of_drop: Vec::new() });
+        let saved_data_revision = self.session.saved_data_revision();
+        let (sender, output) = mpsc::channel();
 
-        // The form comes back if the mesh does not load; meanwhile the status bar's Cancel is reachable
-        if matches!(self.load_job.as_ref().map(|job| &job.after), Some(AfterLoad::Create(_))) {
+        // A canceled worker drops its result before signaling completion
+        let finished = crate::spawn_worker("texturecraft-load", move || {
+            let _ = sender.send(task.run());
+        });
+        if matches!(&after, AfterLoad::Create(_)) {
             self.ui.windows.new_project = false;
         }
+
+        self.load_job = Some(LoadJob { file_name, output, finished, after, project_id, saved_data_revision, remaining_paths, cancel_focus_requested: false });
         true
     }
 
-    /// Give up on the running load. The open project, its undo history and its unsaved changes
-    /// stay as they were. The worker finishes reading the file and its result is dropped.
+    /// Cancel adoption immediately and let the current read finish on its worker.
     pub(crate) fn cancel_load(&mut self) {
         let Some(job) = self.load_job.take() else { return };
+
+        drop(job.output);
+        self.stopping_load = Some(job.finished);
+        self.restore_load_form(job.after, job.project_id);
         self.toast(trf("Canceled loading {name}", &[("name", &job.file_name)]), false);
-        self.undo_load_start(job.restore_modified, &job.after);
-        self.stopping_load = Some(job.output);
+        self.announce_latest_toast();
     }
 
-    /// Put back what starting a load changed: the unsaved mark and the New Project form.
-    fn undo_load_start(&mut self, restore_modified: bool, after: &AfterLoad) {
-        if restore_modified {
-            self.session.modified = true;
-        }
-        if matches!(after, AfterLoad::Create(_)) {
+    fn restore_load_form(&mut self, after: AfterLoad, project_id: u64) {
+        if let AfterLoad::Create(form) = after
+            && self.session.project_id == project_id
+        {
+            self.ui.new_project = *form;
             self.ui.windows.new_project = true;
         }
     }
 
+    fn poll_stopping_load(&mut self) {
+        if self.stopping_load.as_ref().is_some_and(|finished| !matches!(finished.try_recv(), Err(mpsc::TryRecvError::Empty))) {
+            self.stopping_load = None;
+        }
+    }
+
     pub(crate) fn poll_load(&mut self, ctx: &egui::Context) {
+        self.poll_stopping_load();
         let Some(job) = &self.load_job else { return };
 
         let result = match job.output.try_recv() {
@@ -136,82 +109,83 @@ impl TextureCraftApp {
         };
 
         let Some(job) = self.load_job.take() else { return };
+        ctx.request_repaint();
+
+        // A load may only replace the document state it started from
         let result = match result {
-            Ok(_) if job.project_id != self.session.project_id => {
+            Ok(_) if job.project_id != self.session.project_id || job.saved_data_revision != self.session.saved_data_revision() => {
                 Err(tr("The open project changed while loading, so the loaded project was not opened").into())
             }
             other => other,
         };
+
         match result {
             Ok(next) => {
-                if self.run_loaded(job.cmd, job.params, next).is_some() {
-                    match job.after {
-                        AfterLoad::Open { path } => {
-                            crate::windows::remember(self, &path);
-                            self.ui.mode = Mode::Painting;
-                        }
-                        AfterLoad::Create(form) => {
-                            // What the form chose when Create was pressed, whatever happened to it since
-                            self.ui.new_project = *form;
-                            crate::new_project_advanced::complete_create(self);
-                        }
+                // Only synchronous command callers need a full JSON inspection of the loaded project
+                self.session.switch_to(next);
+                self.project_replaced();
+                if matches!(job.after, AfterLoad::Open { .. }) {
+                    self.detach_autosave_copy();
+                }
+                self.release_changed_autosave_claim();
+
+                let message = if matches!(job.after, AfterLoad::Create(_)) { "Created {name}" } else { "Opened {name}" };
+                self.toast(trf(message, &[("name", &job.file_name)]), false);
+                self.announce_latest_toast();
+
+                match job.after {
+                    AfterLoad::Open { path } => {
+                        crate::windows::remember(self, &path);
+                        self.ui.mode = Mode::Painting;
+                    }
+                    AfterLoad::Create(form) => {
+                        self.ui.new_project = *form;
+                        crate::new_project_advanced::complete_create(self);
+                        self.announce_latest_toast();
                     }
                 }
+
+                crate::web_files::continue_drop(self, job.remaining_paths);
             }
             Err(error) => {
-                self.undo_load_start(job.restore_modified, &job.after);
                 self.session.log.warn("Project", error.clone());
                 self.toast(error, true);
+                self.announce_latest_toast();
+
                 if let AfterLoad::Open { path } = &job.after {
                     self.recovery_failed(path);
                 }
+                self.restore_load_form(job.after, job.project_id);
             }
         }
-
-        // The rest of the drop goes on in order, into whichever project is open now
-        if !job.rest_of_drop.is_empty() {
-            crate::web_files::dropped_paths(self, job.rest_of_drop);
-        }
-        self.announce_latest_toast();
     }
 
-    /// Whether a project is loading, so the rest of the window is not editable.
+    /// Whether a project is loading and the current project is unavailable for editing.
     pub fn loading(&self) -> bool {
         self.load_job.is_some()
-    }
-
-    /// A transparent layer over everything but the status bar, which holds the Cancel button.
-    /// It takes the pointer, so nothing under it can be edited while the old project waits.
-    pub(crate) fn block_input_while_loading(&self, ctx: &egui::Context) {
-        const STATUS_BAR_HEIGHT_POINTS: f32 = 22.0;
-
-        if !self.loading() {
-            return;
-        }
-
-        let mut area = ctx.content_rect();
-        area.max.y -= STATUS_BAR_HEIGHT_POINTS;
-        egui::Area::new(egui::Id::unique("project_loading_blocker")).order(egui::Order::Foreground).fixed_pos(area.min).interactable(true).show(ctx, |ui| {
-            ui.allocate_response(area.size(), egui::Sense::click_and_drag());
-        });
     }
 }
 
 #[cfg(test)]
 mod tests {
     use egui_kittest::Harness;
-    use egui_kittest::kittest::Queryable as _;
+    use egui_kittest::kittest::{NodeT as _, Queryable as _};
     use serde_json::json;
+    use texturecraft_engine::Session;
 
     use super::*;
+    use crate::state::NewProject;
 
     const QUAD: &str = "v -1 -1 0\nv 1 -1 0\nv 1 1 0\nv -1 1 0\nvt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\nf 1/1 2/2 3/3 4/4\n";
 
     fn harness() -> Harness<'static, TextureCraftApp> {
         let mut session = texturecraft_engine::sample_session(256, 64).unwrap();
         session.modified = true;
+
+        // Keep camera glides active over several worker polls
         let mut h = Harness::builder()
             .with_size(egui::vec2(1600.0, 960.0))
+            .with_step_dt(0.01)
             .with_context_setup(crate::framework::install_headless)
             .build_eframe(|cc| TextureCraftApp::new(cc, session));
 
@@ -222,12 +196,20 @@ mod tests {
     }
 
     /// A load the test finishes by hand: the worker's answer is whatever the test sends.
-    fn start_held_load(h: &mut Harness<'_, TextureCraftApp>, cmd: &'static str, after: AfterLoad) -> mpsc::Sender<texturecraft_engine::Result<Session>> {
+    fn start_held_load(h: &mut Harness<'_, TextureCraftApp>, after: AfterLoad) -> mpsc::Sender<texturecraft_engine::Result<Session>> {
         let (sender, output) = mpsc::channel();
-        let file_name = "wall.obj".to_string();
-        let project_id = h.state().session.project_id;
-        h.state_mut().load_job =
-            Some(LoadJob { cmd, params: json!({}), file_name, output, after, project_id, restore_modified: false, rest_of_drop: Vec::new() });
+        let (_, finished) = mpsc::channel();
+        let app = h.state_mut();
+        app.load_job = Some(LoadJob {
+            file_name: "wall.obj".into(),
+            output,
+            finished,
+            after,
+            project_id: app.session.project_id,
+            saved_data_revision: app.session.saved_data_revision(),
+            remaining_paths: VecDeque::new(),
+            cancel_focus_requested: false,
+        });
         h.run_steps(3);
         sender
     }
@@ -245,9 +227,10 @@ mod tests {
         let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut h = harness();
         let (name, revision) = (h.state().session.doc.project.name.clone(), h.state().session.revision);
-        let _held = start_held_load(&mut h, "file.open", open_after());
+        let _held = start_held_load(&mut h, open_after());
 
         h.run_steps(5);
+
         assert!(h.query_by_label("Opening wall.obj").is_some(), "the status bar names the file");
         assert!(h.query_by_label("Cancel").is_some());
         assert_eq!((h.state().session.doc.project.name.as_str(), h.state().session.revision), (name.as_str(), revision));
@@ -258,11 +241,13 @@ mod tests {
         let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut h = harness();
         let (name, revision) = (h.state().session.doc.project.name.clone(), h.state().session.revision);
-        let sender = start_held_load(&mut h, "file.open", open_after());
+        let sender = start_held_load(&mut h, open_after());
 
         h.get_by_label("Cancel").click();
         h.run_steps(3);
+
         assert!(h.state().load_job.is_none());
+
         // The worker's answer arrives later and is never adopted
         let _ = sender.send(Ok(new_wall()));
         h.run_steps(3);
@@ -276,7 +261,7 @@ mod tests {
         let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut h = harness();
         let (name, revision) = (h.state().session.doc.project.name.clone(), h.state().session.revision);
-        let sender = start_held_load(&mut h, "file.open", open_after());
+        let sender = start_held_load(&mut h, open_after());
 
         sender.send(Err(texturecraft_engine::EngineError::BadParams { cmd: "file.open".into(), msg: "cannot read wall.tcraft: gone".into() })).unwrap();
         h.run_steps(3);
@@ -292,7 +277,7 @@ mod tests {
         let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut h = harness();
         h.state_mut().ui.mode = Mode::Baking;
-        let sender = start_held_load(&mut h, "file.open", open_after());
+        let sender = start_held_load(&mut h, open_after());
 
         sender.send(Ok(new_wall())).unwrap();
         h.run_steps(3);
@@ -304,27 +289,66 @@ mod tests {
     }
 
     #[test]
+    fn a_matching_camera_does_not_inherit_the_previous_projects_glide() {
+        let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut h = harness();
+        h.state_mut().run("camera.set", json!({"yaw": 70, "pitch": 30})).unwrap();
+        h.state_mut().run("camera.view.front", json!({})).unwrap();
+        let worker = start_held_load(&mut h, open_after());
+        assert!(h.state().camera_glide.is_some());
+        let camera = h.state().session.camera;
+        let mut next = new_wall();
+        next.camera = camera;
+        let ctx = h.ctx.clone();
+
+        worker.send(Ok(next)).unwrap();
+        h.state_mut().poll_load(&ctx);
+        h.run_steps(3);
+
+        assert_eq!(h.state().session.doc.project.name, "Wall");
+        assert_eq!(h.state().session.camera, camera);
+    }
+
+    #[test]
+    fn quitting_during_a_load_keeps_the_original_projects_undo_history() {
+        let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut h = harness();
+        let initial_name = h.state().session.doc.project.name.clone();
+        h.state_mut().run("project.rename", json!({"name": "Unsaved edit"})).unwrap();
+        let worker = start_held_load(&mut h, open_after());
+
+        assert!(crate::windows::close_requested(h.state_mut()));
+        drop(worker.send(Ok(new_wall())));
+        h.run_steps(3);
+
+        assert_eq!(h.state().ui.windows.unsaved, Some(crate::state::Unsaved::Quit));
+        assert_eq!(h.state().session.doc.project.name, "Unsaved edit");
+        assert!(h.state().session.modified);
+
+        h.state_mut().session.undo().unwrap();
+        assert_eq!(h.state().session.doc.project.name, initial_name);
+    }
+
+    #[test]
     fn commands_and_a_second_load_wait_while_a_project_loads() {
         let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut h = harness();
         let revision = h.state().session.revision;
-        let _held = start_held_load(&mut h, "file.open", open_after());
+        let _held = start_held_load(&mut h, open_after());
 
         assert!(h.state_mut().run("layer.add.paint", json!({})).is_none(), "the old project cannot be edited");
-        assert!(!h.state_mut().start_load("file.open", json!({"path": "other.tcraft"}), open_after()));
+        assert!(!h.state_mut().start_load(json!({"path": "other.tcraft"}), open_after(), VecDeque::new()));
         assert_eq!(h.state().session.revision, revision);
         assert!(h.state().load_job.as_ref().is_some_and(|job| job.file_name == "wall.obj"), "the first load goes on");
     }
 
     #[test]
-    fn a_failed_create_after_discarding_changes_keeps_the_unsaved_mark() {
+    fn a_failed_create_keeps_the_unsaved_mark() {
         let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut h = harness();
-        let sender = start_held_load(&mut h, "file.new", AfterLoad::Create(Box::default()));
-        h.state_mut().load_job.as_mut().unwrap().restore_modified_if_it_fails();
-        h.state_mut().session.modified = false;
+        let sender = start_held_load(&mut h, AfterLoad::Create(Box::default()));
 
-        sender.send(Err(texturecraft_engine::EngineError::BadParams { cmd: "file.new".into(), msg: "cannot read wall.obj".into() })).unwrap();
+        sender.send(Err(bad_mesh())).unwrap();
         h.run_steps(3);
 
         assert!(h.state().session.modified);
@@ -339,7 +363,7 @@ mod tests {
         let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut h = harness();
         h.state_mut().ui.windows.new_project = true;
-        let sender = start_held_load(&mut h, "file.new", AfterLoad::Create(Box::default()));
+        let sender = start_held_load(&mut h, AfterLoad::Create(Box::default()));
         h.state_mut().ui.windows.new_project = false;
 
         sender.send(Err(bad_mesh())).unwrap();
@@ -349,12 +373,10 @@ mod tests {
     }
 
     #[test]
-    fn canceling_a_creation_brings_the_form_back_and_restores_the_unsaved_mark() {
+    fn canceling_a_creation_brings_the_form_back_and_keeps_the_unsaved_mark() {
         let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut h = harness();
-        let _held = start_held_load(&mut h, "file.new", AfterLoad::Create(Box::default()));
-        h.state_mut().load_job.as_mut().unwrap().restore_modified_if_it_fails();
-        h.state_mut().session.modified = false;
+        let _held = start_held_load(&mut h, AfterLoad::Create(Box::default()));
 
         h.get_by_label("Cancel").click();
         h.run_steps(3);
@@ -370,19 +392,19 @@ mod tests {
         let (sender, output) = mpsc::channel();
         h.state_mut().stopping_load = Some(output);
 
-        assert!(!h.state_mut().start_load("file.open", json!({"path": "other.tcraft"}), open_after()), "the canceled worker still holds its memory");
+        assert!(!h.state_mut().start_load(json!({"path": "other.tcraft"}), open_after(), VecDeque::new()), "the canceled worker still holds its memory");
         assert!(h.state().load_job.is_none());
 
         drop(sender);
         let missing = std::env::temp_dir().join("tc-no-such-project.tcraft").display().to_string();
-        assert!(h.state_mut().start_load("file.open", json!({"path": missing}), open_after()), "once the worker is gone a load can start");
+        assert!(h.state_mut().start_load(json!({"path": missing}), open_after(), VecDeque::new()), "once the worker is gone a load can start");
     }
 
     #[test]
     fn a_project_replaced_while_loading_is_not_replaced_again() {
         let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut h = harness();
-        let sender = start_held_load(&mut h, "file.open", open_after());
+        let sender = start_held_load(&mut h, open_after());
         let replaced = new_wall();
         let replacement_id = replaced.project_id;
         h.state_mut().session.switch_to(replaced);
@@ -394,5 +416,161 @@ mod tests {
         assert_eq!(app.session.doc.project.name, "Wall", "the project that replaced it stays");
         assert_eq!(app.session.project_id, replacement_id);
         assert!(app.toasts.last().is_some_and(|toast| toast.error));
+    }
+
+    #[test]
+    fn canceled_results_release_each_mesh_without_another_open() {
+        let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut h = harness();
+
+        for name in ["One", "Two", "Three"] {
+            let worker = start_held_load(&mut h, open_after());
+            let loaded = Session::from_mesh_bytes("quad.obj", QUAD.as_bytes(), 128, name).unwrap();
+            let mesh = std::sync::Arc::downgrade(&loaded.mesh);
+            let original_id = h.state().session.project_id;
+
+            h.state_mut().cancel_load();
+            drop(worker.send(Ok(loaded)));
+            drop(worker);
+            h.run_steps(3);
+
+            assert!(mesh.upgrade().is_none(), "{name}'s canceled result still owns its mesh");
+            assert_eq!(h.state().session.project_id, original_id);
+        }
+    }
+
+    #[test]
+    fn a_failed_creation_restores_the_submitted_form_after_reset() {
+        let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut h = harness();
+        let form = NewProject { file: Some("wall.obj".into()), baked_maps: vec!["Wall_normal.png".into()], ..NewProject::default() };
+        let worker = start_held_load(&mut h, AfterLoad::Create(Box::new(form.clone())));
+        let ctx = h.ctx.clone();
+
+        assert_eq!(crate::control::handle(h.state_mut(), &ctx, "ui.reset", &Value::Null)["ok"], true);
+        worker.send(Err(bad_mesh())).unwrap();
+        h.run_steps(3);
+
+        assert!(h.state().ui.windows.new_project);
+        assert_eq!(h.state().ui.new_project, form);
+    }
+
+    #[test]
+    fn a_separate_drop_does_not_join_the_pending_open() {
+        let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut h = harness();
+        h.state_mut().session.modified = false;
+        let worker = start_held_load(&mut h, open_after());
+
+        crate::web_files::dropped_paths(h.state_mut(), ["other.tcraft".into(), "other.png".into()]);
+        worker.send(Ok(new_wall())).unwrap();
+        h.run_steps(3);
+
+        assert_eq!(h.state().session.doc.project.name, "Wall");
+        assert!(h.state().ui.windows.import_resources.is_none());
+    }
+
+    #[test]
+    fn a_rejected_load_does_not_replay_its_drop_into_a_replacement() {
+        let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut h = harness();
+        let worker = start_held_load(&mut h, open_after());
+        h.state_mut().load_job.as_mut().unwrap().remaining_paths.push_back("wrong-project.png".into());
+
+        h.state_mut().session.switch_to(new_wall());
+        worker.send(Ok(new_wall())).unwrap();
+        h.run_steps(3);
+
+        assert!(h.state().ui.windows.import_resources.is_none());
+    }
+
+    #[test]
+    fn an_edit_committed_while_loading_is_not_discarded() {
+        let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut h = harness();
+        let worker = start_held_load(&mut h, open_after());
+        let original_id = h.state().session.project_id;
+
+        texturecraft_engine::execute(&mut h.state_mut().session, "project.rename", &json!({"name": "Edit committed during load"})).unwrap();
+        worker.send(Ok(new_wall())).unwrap();
+        h.run_steps(3);
+
+        assert_eq!(h.state().session.project_id, original_id);
+        assert_eq!(h.state().session.doc.project.name, "Edit committed during load");
+        assert!(h.state().session.modified);
+    }
+
+    #[test]
+    fn escape_cancels_a_load_with_hidden_chrome() {
+        let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut h = harness();
+        h.state_mut().ui.hide_ui = true;
+        let _worker = start_held_load(&mut h, open_after());
+        h.state_mut().ui.windows.about = true;
+        h.run_steps(2);
+
+        let indicator = h.get_by_label("Opening wall.obj");
+        assert_eq!(indicator.accesskit_node().role(), egui::accesskit::Role::ProgressIndicator);
+        assert!(indicator.accesskit_node().numeric_value().is_none());
+        let cancel = h.get_by_label("Cancel");
+        assert!(!cancel.accesskit_node().is_disabled());
+        assert!(cancel.is_focused());
+
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+
+        assert!(!h.state().loading());
+        assert!(h.state().ui.hide_ui);
+        assert!(h.state().toasts.iter().any(|toast| toast.announce && toast.text.contains("Canceled loading")));
+    }
+
+    #[test]
+    fn control_commands_reply_after_adoption() {
+        let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut h = harness();
+        let worker = start_held_load(&mut h, open_after());
+        let (control, requests) = mpsc::channel();
+        h.state_mut().control = Some(requests);
+        let (rename, renamed) = crate::ControlRequest::new("command.run".into(), json!({"id": "project.rename", "params": {"name": "After open"}}));
+        let (inspect, inspected) = crate::ControlRequest::new("session.inspect".into(), Value::Null);
+
+        control.send(rename).unwrap();
+        control.send(inspect).unwrap();
+        h.run_steps(3);
+
+        assert!(matches!(renamed.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        assert!(matches!(inspected.try_recv(), Err(mpsc::TryRecvError::Empty)));
+
+        worker.send(Ok(new_wall())).unwrap();
+        h.run_steps(4);
+
+        assert_eq!(renamed.try_recv().unwrap()["ok"], true);
+        assert_eq!(inspected.try_recv().unwrap()["result"]["project"], "After open");
+        assert_eq!(h.state().session.doc.project.name, "After open");
+    }
+
+    #[test]
+    fn the_live_agent_file_tools_cannot_replace_or_edit_during_a_load() {
+        use texturecraft_automation::workspace::AuthorizedWorkspace;
+
+        let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut h = harness();
+        h.state_mut().session.switch_to(new_wall());
+        h.state_mut().session.modified = false;
+        let _worker = start_held_load(&mut h, open_after());
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join("new.obj"), QUAD).unwrap();
+        let scope = crate::agents::AgentScope { workspace: AuthorizedWorkspace::new(Some(folder.path()), Some(folder.path())).unwrap() };
+        let ctx = h.ctx.clone();
+        let original_id = h.state().session.project_id;
+
+        for method in ["mesh.import", "mesh.reimport"] {
+            let reply = crate::control::handle_agent(h.state_mut(), &ctx, method, &json!({"path": "new.obj"}), &scope);
+
+            assert_eq!(reply["ok"], false, "{method}");
+            assert!(reply["error"].as_str().unwrap().contains("A project is loading"), "{reply}");
+            assert_eq!(h.state().session.project_id, original_id);
+            assert!(!h.state().session.modified);
+        }
     }
 }

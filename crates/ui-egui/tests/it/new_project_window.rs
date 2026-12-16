@@ -173,12 +173,7 @@ fn create_reads_the_mesh_in_the_background_and_the_form_is_hidden_meanwhile() {
     let open_project = h.state().session.doc.project.name.clone();
 
     h.get_by_role_and_label(Role::Button, "Create").click();
-    for _ in 0..5 {
-        if h.state().loading() {
-            break;
-        }
-        h.step();
-    }
+    super::project_loading::step_until_submitted(&mut h);
 
     assert!(h.state().loading(), "the mesh is read on a worker");
     assert!(!h.state().ui.windows.new_project, "the form is hidden while it is read, so the status bar's Cancel is reachable");
@@ -340,9 +335,11 @@ fn ticking_uv_tiles_creates_a_uv_tile_project() {
         h.state_mut().ui.new_project.file = Some(mesh_file(&dir, TILE_1002_QUAD));
         h.state_mut().ui.new_project.resolution = 128;
         h.run_steps(2);
+
         if enable_uv_tiles {
             h.get_by_role_and_label(Role::CheckBox, "Use UV Tile workflow").click();
             h.run_steps(3);
+
             assert!(!disabled(&h, Role::RadioButton, "Keep UV tiles together per material"));
         }
 
@@ -350,19 +347,23 @@ fn ticking_uv_tiles_creates_a_uv_tile_project() {
             h.get_by_role_and_label(Role::CheckBox, "Rebuild mesh UVs").click();
             h.run_steps(3);
         }
+
         h.get_by_role_and_label(Role::CheckBox, "Import cameras").click();
         h.run_steps(2);
         h.get_by_role_and_label(Role::Button, "Create").click();
         h.run_steps(3);
+        super::project_loading::settle(&mut h);
 
         let app = h.state();
         assert!(!app.ui.windows.new_project, "the window closes");
         assert_eq!(app.session.doc.project.name, "tiles");
         assert_eq!(app.session.doc.project.texture_sets[0].uv_tiles, expected_tiles, "UV tiles enabled: {enable_uv_tiles}, rebuild UVs: {rebuild_uvs}");
         assert_eq!(app.session.doc.project.texture_sets[0].resolution, 128);
+
         if rebuild_uvs {
             let bytes = texturecraft_engine::formats::save_project_bytes(&app.session.project_file()).unwrap();
             let reopened = texturecraft_engine::Session::from_project_bytes(&bytes).unwrap();
+
             assert_eq!(reopened.source_mesh().uvs, app.session.source_mesh().uvs);
             assert_eq!(reopened.doc.project.format_version, texturecraft_engine::core::project::REBUILT_MESH_UVS_VERSION);
         }
@@ -417,6 +418,7 @@ fn create_asks_before_discarding_edits_made_after_the_form_opened() {
 
     h.get_by_role_and_label(Role::Button, "Don't save").click();
     h.run_steps(3);
+    super::project_loading::settle(&mut h);
 
     assert!(h.state().ui.windows.new_project);
     assert!(h.state().session.modified, "a failed replacement keeps the old project dirty");
@@ -426,7 +428,12 @@ fn create_asks_before_discarding_edits_made_after_the_form_opened() {
     h.get_by_role_and_label(Role::Button, "Create").click();
     h.run_steps(3);
     h.get_by_role_and_label(Role::Button, "Don't save").click();
-    h.run_steps(3);
+    super::project_loading::step_until_submitted(&mut h);
+
+    assert!(h.state().loading());
+    assert!(h.state().session.modified, "discard consent may only take effect when this replacement succeeds");
+
+    super::project_loading::settle(&mut h);
 
     assert_eq!(h.state().session.doc.project.name, "tiles");
     assert!(!h.state().ui.windows.new_project);

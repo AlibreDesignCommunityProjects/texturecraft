@@ -1,9 +1,8 @@
 //! Opening a project or creating one from a mesh file away from the window thread.
 //!
 //! Reading the file, importing the mesh and building the [`Session`] need nothing from the open
-//! project, so a desktop window runs them on a worker and swaps the finished session in afterwards
-//! with [`adopt_loaded`]. `file.open` and `file.new` run the same task in place, so both ways
-//! build the same session.
+//! project. The desktop worker returns the finished session for [`Session::switch_to`].
+//! Synchronous `file.open` and `file.new` use [`adopt_loaded`] to also produce a command reply.
 
 use std::borrow::Cow;
 
@@ -14,28 +13,17 @@ use super::stem_of;
 use crate::Result;
 use crate::commands::{bad, boolp, u64p};
 use crate::session::Session;
-use crate::template_cmds::ProjectTemplate;
 
 /// A project or mesh to load, with everything it needs copied out of the session that asked.
 pub struct LoadTask {
-    source: Source,
+    source: LoadSource,
 }
 
-enum Source {
-    Open { path: String },
-    New(Box<NewProject>),
-}
+mod load_source;
+mod mesh_project_settings;
 
-/// The settings of `file.new`, resolved against the session when the task was made.
-struct NewProject {
-    path: String,
-    name: String,
-    resolution: u64,
-    uv_tiles: Option<bool>,
-    rebuild_uvs: bool,
-    keep_cameras: bool,
-    template: Option<ProjectTemplate>,
-}
+use load_source::LoadSource;
+use mesh_project_settings::MeshProjectSettings;
 
 impl Session {
     /// The load `file.open {path}` or `file.new {mesh, ...}` asks for, without doing any of it. Bad
@@ -44,13 +32,13 @@ impl Session {
         const DEFAULT_RESOLUTION_PX: u64 = 2048;
 
         let source = match cmd {
-            "file.open" => Source::Open { path: path_param(params, "path", cmd)?.to_string() },
+            "file.open" => LoadSource::Open { path: path_param(params, "path", cmd)?.to_string() },
             "file.new" => {
                 let path = path_param(params, "mesh", cmd)?;
                 let template = crate::template_cmds::template_param(self, params, cmd)?;
                 let resolution =
                     u64p(params, "resolution").or(template.as_ref().map(|template| u64::from(template.resolution))).unwrap_or(DEFAULT_RESOLUTION_PX);
-                Source::New(Box::new(NewProject {
+                LoadSource::New(Box::new(MeshProjectSettings {
                     path: path.to_string(),
                     name: crate::commands::strp(params, "name").map(str::to_string).unwrap_or_else(|| stem_of(path)),
                     resolution,
@@ -62,6 +50,7 @@ impl Session {
             }
             _ => return Err(bad(cmd, "is not a command that loads a project")),
         };
+
         Ok(LoadTask { source })
     }
 }
@@ -70,9 +59,10 @@ impl LoadTask {
     /// The name of the file being loaded, for the progress text.
     pub fn file_name(&self) -> String {
         let path = match &self.source {
-            Source::Open { path } => path,
-            Source::New(new) => &new.path,
+            LoadSource::Open { path } => path,
+            LoadSource::New(settings) => &settings.path,
         };
+
         std::path::Path::new(path).file_name().map_or_else(|| path.clone(), |name| name.to_string_lossy().into_owned())
     }
 
@@ -80,25 +70,27 @@ impl LoadTask {
     /// failed load leaves the project that asked for it as it was.
     pub fn run(self) -> Result<Session> {
         match self.source {
-            Source::Open { path } => open_path(&path),
-            Source::New(new) => {
-                let mesh_file = read_mesh("file.new", &new.path)?;
+            LoadSource::Open { path } => open_path(&path),
+            LoadSource::New(settings) => {
+                let mesh_file = read_mesh("file.new", &settings.path)?;
                 let mut next = Session::from_mesh_source(
                     &mesh_file.name,
                     Cow::Owned(mesh_file.bytes),
-                    u32::try_from(new.resolution).unwrap_or(0),
-                    &new.name,
-                    new.uv_tiles,
-                    new.rebuild_uvs,
+                    u32::try_from(settings.resolution).unwrap_or(0),
+                    &settings.name,
+                    settings.uv_tiles,
+                    settings.rebuild_uvs,
                 )?;
-                next.doc.project.mesh_path = absolute(&new.path);
+
+                next.doc.project.mesh_path = absolute(&settings.path);
                 next.log.warnings("Importer", mesh_file.warnings);
-                if !new.keep_cameras {
+                if !settings.keep_cameras {
                     next.doc.project.cameras.clear();
                 }
-                if let Some(template) = &new.template {
+                if let Some(template) = &settings.template {
                     next.apply_template(template);
                 }
+
                 Ok(next)
             }
         }
@@ -164,8 +156,6 @@ mod tests {
     #[test]
     fn an_open_task_builds_what_file_open_builds() {
         let dir = temp_dir("open");
-        let mesh = dir.join("quad.obj");
-        std::fs::write(&mesh, QUAD).unwrap();
         let saved = dir.join("wall.tcraft");
         let mut source = Session::from_mesh_bytes("quad.obj", QUAD.as_bytes(), 128, "Wall").unwrap();
         super::super::native::save_to(&mut source, &saved.display().to_string(), true).unwrap();
@@ -185,6 +175,22 @@ mod tests {
     }
 
     #[test]
+    fn opening_a_mesh_keeps_its_source_for_saving_and_reimport() {
+        let dir = temp_dir("open-mesh");
+        let mesh = dir.join("quad.obj");
+        std::fs::write(&mesh, QUAD).unwrap();
+        let mut session = empty_session();
+
+        let reply = crate::execute(&mut session, "file.open", &json!({"path": mesh.display().to_string()})).unwrap();
+
+        assert_eq!(reply["project"], "quad");
+        assert!(session.path.is_none());
+        assert_eq!(session.doc.project.mesh_path, absolute(&mesh.display().to_string()));
+        assert_eq!(session.mesh_source.as_ref().unwrap().1.as_slice(), QUAD.as_bytes());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_file_that_cannot_be_read_fails_and_leaves_the_session_alone() {
         let dir = temp_dir("missing");
         let missing = dir.join("nothing.tcraft").display().to_string();
@@ -195,6 +201,7 @@ mod tests {
             let error = session.load_task(cmd, &params).unwrap().run().err().expect("a missing file does not load");
             assert!(!error.to_string().is_empty(), "{cmd} says why");
         }
+
         assert_eq!((session.revision, session.doc.project.name.as_str()), (revision, name.as_str()));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -202,6 +209,7 @@ mod tests {
     #[test]
     fn bad_parameters_are_refused_before_any_file_is_read() {
         let session = empty_session();
+
         assert!(session.load_task("file.open", &json!({})).is_err(), "a path is required");
         assert!(session.load_task("file.new", &json!({"mesh": " "})).is_err(), "a mesh is required");
         assert!(session.load_task("file.new", &json!({"mesh": "a.obj", "template": "no such template"})).is_err());
