@@ -73,12 +73,12 @@ fn usd_warnings_open_log_restores_full_details_after_general_is_cleared() {
         scene.push_str(&format!("def Mesh \"Skipped{index}\" {{}}\n"));
     }
     let session = Session::from_mesh_bytes("many.usda", scene.as_bytes(), 128, "scene").unwrap();
-    let warnings = |s: &Session| s.log.iter().filter(|e| e.source == USD_SOURCE).map(|e| e.message.clone()).collect::<Vec<_>>();
+    let warnings = |s: &Session| s.log.iter().filter(|e| e.source == USD_SOURCE).cloned().collect::<Vec<_>>();
     let original = warnings(&session);
     assert_eq!(original.len(), 40);
     let mut h = harness(session);
     let preview = h.get(by().label_contains(TITLE));
-    assert!(!preview.accesskit_node().value().unwrap().contains(original.last().unwrap().as_str()));
+    assert!(!preview.accesskit_node().value().unwrap().contains(original.last().unwrap().message.as_str()));
 
     h.state_mut().session.log.info("Importer", "Clear this line too");
     h.state_mut().ui.dock.focus(Panel::Log);

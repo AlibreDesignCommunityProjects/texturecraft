@@ -18,6 +18,7 @@ pub(crate) struct SessionLogFile {
     bytes: u64,
     log_id: u64,
     cursor: u64,
+    scene_reported: bool,
 }
 
 /// Remove all but the `keep` newest session folders in `logs`. Their names start with a UTC time, so
@@ -51,7 +52,7 @@ impl SessionLogFile {
         }
 
         let file = OpenOptions::new().create_new(true).append(true).open(&path)?;
-        Ok(Self { path, file, bytes: 0, log_id: 0, cursor: 0 })
+        Ok(Self { path, file, bytes: 0, log_id: 0, cursor: 0, scene_reported: false })
     }
 
     pub fn text(&mut self) -> io::Result<String> {
@@ -70,8 +71,16 @@ impl SessionLogFile {
         if self.log_id != log_id {
             self.log_id = log_id;
             self.cursor = 0;
+            self.scene_reported = false;
         }
         for (occurrence, entry) in log.entries_after(self.cursor) {
+            // One summary per scene, even after Open Log restores cleared warnings
+            let scene_warning = entry.source == texturecraft_engine::log::USD_SOURCE;
+            if scene_warning && self.scene_reported {
+                self.cursor = occurrence;
+                continue;
+            }
+
             let text = crate::windows::log_text(std::slice::from_ref(entry));
             let line = text.split_once('\n').map(|(_, line)| line).unwrap_or_default();
 
@@ -83,6 +92,7 @@ impl SessionLogFile {
                 self.bytes = 0;
             }
             self.file.write_all(line.as_bytes())?;
+            self.scene_reported |= scene_warning;
             self.bytes = self.bytes.saturating_add(line.len() as u64);
             self.cursor = occurrence;
         }
@@ -155,15 +165,26 @@ mod tests {
         log.warn(texturecraft_engine::log::USD_SOURCE, "Missing /PrivateChair\n/PrivateTable");
         log.warn("Importer", "Other warning");
         file.sync(1, &log).unwrap();
+
+        let exported = crate::windows::log_text(log.entries());
+        let original = log[0].clone();
+        log.clear();
+        log.extend([original]);
+        file.sync(1, &log).unwrap();
+        assert_eq!(file.text().unwrap().matches(texturecraft_engine::log::USD_SOURCE).count(), 1);
+
         let mut next = SessionLog::new();
         next.info("UI", "Next project");
+        next.warn(texturecraft_engine::log::USD_SOURCE, "Missing /PrivateShelf");
         file.sync(2, &next).unwrap();
 
         let run = file.text().unwrap();
-        assert!(run.contains("Next project"));
-        for text in [run, crate::windows::log_text(log.entries())] {
-            assert!(text.contains("WARN") && text.contains(texturecraft_engine::log::USD_SOURCE));
+        assert_eq!(run.matches(texturecraft_engine::log::USD_SOURCE).count(), 2);
+        assert!(run.contains("Next project") && run.contains("Other warning"));
+        assert!(!run.contains("PrivateShelf"));
+        for text in [run, exported] {
             assert!(text.contains("Other warning"));
+            assert!(text.contains("WARN") && text.contains(texturecraft_engine::log::USD_SOURCE));
             assert!(!text.contains("PrivateChair") && !text.contains("PrivateTable"));
         }
         assert!(log[0].contains("PrivateChair") && log[0].contains("PrivateTable"));

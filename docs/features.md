@@ -357,9 +357,9 @@ Everything TextureCraft does today, by area. What's still missing is in [`ROADMA
 - A **shortcut editor** with conflict detection, listing every menu item and every command a key can run (commands that need a path, name or similar are left out), and every shortcut shown in its tooltip.
 - **Help menu:** Release notes... opens the project's releases page. Export log... writes every
   channel to a text file with each entry's recorded UTC time, severity and source. USD scene
-  warnings keep their names in the project Log panel. Desktop run logs and diagnostic exports
-  use a generic warning instead. The desktop app asks for a destination, and the browser downloads
-  the file.
+  warnings keep their names in the project Log panel. Desktop run logs record one summary per
+  import. Diagnostic exports omit the names too. The desktop app asks for a destination,
+  and the browser downloads the file.
 - A **History** panel: click any step to go back to it, or forward again to an undone one.
 - **11 languages:** English, French, German, Spanish, Portuguese, Italian, Russian, Japanese,
   Chinese, Korean and Arabic, switchable live. A build without the shared craft-i18n catalogs

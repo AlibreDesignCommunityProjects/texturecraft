@@ -457,11 +457,7 @@ pub(crate) fn log_text(entries: &[texturecraft_engine::LogEntry]) -> String {
         let timestamp = entry.time.naive_utc().format(UTC_FORMAT);
 
         // Run logs and diagnostic exports can outlive the project that owns these names
-        let message = if entry.source == texturecraft_engine::log::USD_SOURCE {
-            tr("Some USD content could not be loaded")
-        } else {
-            &entry.message
-        };
+        let message = if entry.source == texturecraft_engine::log::USD_SOURCE { tr("Some USD content could not be loaded") } else { &entry.message };
         for line in message.split('\n') {
             text.push('[');
             let _ = timestamp.write_to(&mut text);

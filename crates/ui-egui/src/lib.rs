@@ -328,7 +328,7 @@ pub struct Toast {
     announce: bool,
 
     // The full warning list stays available to Open Log even after General is cleared
-    scene_warnings: Vec<String>,
+    scene_warnings: Vec<texturecraft_engine::LogEntry>,
 }
 
 mod paint_release;
@@ -887,7 +887,15 @@ impl TextureCraftApp {
     /// An error toast that stays until the user dismisses it (for a problem that persists and
     /// is reported once, like a texture set the GPU could not hold).
     pub fn toast_sticky(&mut self, text: impl Into<String>) {
-        self.toasts.push(Toast { text: text.into(), error: true, until: f64::INFINITY, show_log: false, action: None, announce: false, scene_warnings: Vec::new() });
+        self.toasts.push(Toast {
+            text: text.into(),
+            error: true,
+            until: f64::INFINITY,
+            show_log: false,
+            action: None,
+            announce: false,
+            scene_warnings: Vec::new(),
+        });
     }
 
     /// Each successful import or reload installs a fresh log, even for the same project
@@ -898,20 +906,14 @@ impl TextureCraftApp {
 
         self.scene_log_id = Some(self.session.log_id);
         self.toasts.retain(|toast| toast.scene_warnings.is_empty());
-        let scene_warnings: Vec<_> = self
-            .session
-            .log
-            .iter()
-            .filter(|entry| entry.source == texturecraft_engine::log::USD_SOURCE)
-            .map(|entry| entry.message.clone())
-            .collect();
+        let scene_warnings: Vec<_> = self.session.log.iter().filter(|entry| entry.source == texturecraft_engine::log::USD_SOURCE).cloned().collect();
         if scene_warnings.is_empty() {
             return;
         }
 
         // Bound layout work for long names and large scenes
         const MAX_NOTICE_CHARS: usize = 1200;
-        let mut details = scene_warnings.iter().flat_map(|message| "\n• ".chars().chain(message.chars()));
+        let mut details = scene_warnings.iter().flat_map(|entry| "\n• ".chars().chain(entry.message.chars()));
         let mut text = i18n::tr("Some USD content could not be loaded").to_string();
         text.extend(details.by_ref().take(MAX_NOTICE_CHARS));
         if details.next().is_some() {
@@ -2055,7 +2057,7 @@ fn toasts(app: &mut TextureCraftApp, ctx: &egui::Context) {
     if let Some(i) = dismissed.filter(|i| *i < app.toasts.len()) {
         let toast = app.toasts.remove(i);
         if show_log && !toast.scene_warnings.is_empty() && !app.session.log.iter().any(|entry| entry.source == texturecraft_engine::log::USD_SOURCE) {
-            app.session.log.warnings(texturecraft_engine::log::USD_SOURCE, toast.scene_warnings);
+            app.session.log.extend(toast.scene_warnings);
         }
     }
 
