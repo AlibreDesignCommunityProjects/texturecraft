@@ -461,6 +461,11 @@ fn instance_targets_mark_the_source_and_warn_about_missing_channels() {
     h.get_by_label("Select none").click();
     h.run_steps(3);
     assert!(h.get_by_label("Create instances").accesskit_node().is_disabled());
+    let ctx = h.ctx.clone();
+    let reply = texturecraft_ui_egui::control::handle(h.state_mut(), &ctx, "ui.menu.invoke", &json!({"id": "layer.instantiateAll"}));
+    assert_eq!(reply["ok"], true);
+    h.run_steps(3);
+    assert!(h.get_by_label("Create instances").accesskit_node().is_disabled(), "reopening the menu keeps an empty choice");
     h.get_by_label("Select all").click();
     h.run_steps(3);
     h.get_by_role_and_label(egui::Role::CheckBox, &destination).click();
@@ -484,6 +489,7 @@ fn instance_targets_distinguish_sets_with_duplicate_names() {
     let mut mesh = texturecraft_engine::geom::primitives::material_ball();
     mesh.materials.push("Extra".into());
     let mut s = texturecraft_engine::Session::new_project("t", mesh, "builtin:material_ball", None, 256).unwrap();
+    let other = id(execute(&mut s, "layer.add.fill", &json!({})).unwrap(), "layer");
     let src = LayerId(id(execute(&mut s, "layer.add.fill", &json!({})).unwrap(), "layer"));
     for ts in [1, 2] {
         execute(&mut s, "textureSet.rename", &json!({"ts": ts, "name": "Trim"})).unwrap();
@@ -500,6 +506,10 @@ fn instance_targets_distinguish_sets_with_duplicate_names() {
     h.get_by_role_and_label(egui::Role::CheckBox, "2. Trim").click();
     h.run_steps(3);
     h.get_by_role_and_label(egui::Role::CheckBox, "3. Trim");
+    // A caller can select another layer and invoke the menu before the user confirms.
+    execute(&mut h.state_mut().session, "layer.select", &json!({"layer": other})).unwrap();
+    texturecraft_ui_egui::menus::invoke(h.state_mut(), &ctx, "layer.instantiateAll");
+    h.run_steps(3);
     h.get_by_label("Create instances").click();
     h.run_steps(SETTLE_FRAMES);
     let project = &h.state().session.doc.project;
@@ -517,10 +527,13 @@ fn instance_targets_escape_and_mesh_changes_cancel_without_editing() {
     for change_mesh in [false, true] {
         h.key_press(egui::Key::F7);
         h.run_steps(SETTLE_FRAMES);
-        h.get_by_label("Create instances");
+        assert!(!h.get_by_label("Create instances").accesskit_node().is_disabled(), "a fresh dialog starts with destinations selected");
         if change_mesh {
             h.state_mut().session.mesh_id += 1;
         } else {
+            h.get_by_label("Select none").click();
+            h.run_steps(3);
+            assert!(h.get_by_label("Create instances").accesskit_node().is_disabled());
             h.key_press(egui::Key::Escape);
         }
         h.run_steps(SETTLE_FRAMES);

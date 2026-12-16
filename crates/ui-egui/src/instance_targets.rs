@@ -26,7 +26,8 @@ pub(crate) fn open(app: &mut TextureCraftApp, layer: LayerId) {
     if project.texture_sets.len() < 2 {
         return;
     }
-    app.ui.windows.instance_targets = Some(InstanceTargets {
+    // Repeated menu requests must keep the pending source and destination choices.
+    app.ui.windows.instance_targets.get_or_insert_with(|| InstanceTargets {
         project: app.session.project_id,
         mesh: app.session.mesh_id,
         layer,
