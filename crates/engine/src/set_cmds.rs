@@ -267,8 +267,9 @@ impl ResizeTask {
         progress.done.store(RESAMPLED_BASIS_POINTS, std::sync::atomic::Ordering::Relaxed);
         let resampled = Instant::now();
         let set = doc.project.texture_set(ts)?;
-        let cache = (crate::session::uv_layout(&old) == crate::session::uv_layout(set)).then(|| SetCache::new(&mesh, set)).transpose()?;
+        let cache = crate::session::same_uv_layout(&old, set).then(|| SetCache::new(&mesh, set)).transpose()?;
         let cache_built = Instant::now();
+
         if let Some(cache) = &cache {
             if crate::log::gpu_diagnostics_enabled() && !replay.is_empty() {
                 log.performance(format!("GPU trace stroke history replay started for texture set {}", ts + 1));
@@ -289,6 +290,7 @@ impl ResizeTask {
         if let Some(reason) = fallback {
             log.performance(format!("GPU paint resize used CPU fallback: {reason}"));
         }
+
         log.performance(format!(
             "Resize of texture set {} from {} × {} to {} × {}: paint resampling {} ms (GPU {} images in {} ms including transfers), CPU UV cache {}",
             ts + 1,
@@ -301,6 +303,7 @@ impl ResizeTask {
             gpu_ms,
             if cache.is_some() { format!("{} ms", cache_built.duration_since(resampled).as_millis()) } else { "rebuilt on apply".into() }
         ));
+
         Ok(ResizeOutput { ts, resolution, height, doc, cache, log, project_id, from, brush: kept_brush })
     }
 }

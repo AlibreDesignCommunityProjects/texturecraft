@@ -114,15 +114,17 @@ fn many_texture_sets_keep_dialog_actions_reachable_in_a_short_viewport() {
 }
 
 #[test]
-fn tangent_space_per_fragment_is_shown_ticked_because_the_engine_always_works_per_pixel() {
+fn tangent_space_per_fragment_is_checked_and_disabled() {
     let dir = temp_dir("tangent-space-ticked");
     let mut h = app_on_a_quad(&dir);
     h.set_size(egui::vec2(1600.0, 2000.0));
+
     open_window(&mut h);
 
     let node = h.get_by_role_and_label(Role::CheckBox, "Compute tangent space per fragment");
-    assert!(node.accesskit_node().is_disabled(), "it cannot be changed yet");
-    assert_eq!(node.accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
+    let checkbox = node.accesskit_node();
+    assert!(checkbox.is_disabled(), "it cannot be changed yet");
+    assert_eq!(checkbox.toggled(), Some(egui::accesskit::Toggled::True));
 }
 
 #[test]

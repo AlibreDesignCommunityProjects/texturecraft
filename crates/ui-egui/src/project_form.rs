@@ -125,8 +125,8 @@ pub(crate) fn collapsible(ui: &mut Ui, id: &str, title: &str, default_open: bool
     });
 }
 
-/// "Compute tangent space per fragment": shown ticked and disabled. The 3D view, the renderer and the
-/// bake all work the tangent space out per pixel, so a project cannot choose per vertex yet.
+/// Shows the fixed tangent-space mode as a checked, disabled box. The 3D view, renderer and baker
+/// reconstruct the bitangent from the interpolated normal and tangent at each sample.
 pub(crate) fn tangent_space_row(ui: &mut Ui) {
     check_row(
         ui,

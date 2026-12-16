@@ -160,16 +160,16 @@ Everything TextureCraft does today, by area. What's still missing is in [`ROADMA
   file, *Reimport mesh* is ticked for you (or tick it alone to read the same file again), OK applies. *Import settings* decides whether painted
   strokes follow the surface (on by default), and PROJECT SETTINGS sets the project's normal map format and
   shows its UV tiles in the UV workflow tooltip. Edit the tiles in Texture Set Settings.
-  Physical size and color management show the same settings as New project.
+  Tangent space, physical size and color management show the same settings as New project.
 - **File › Open Sample Project** opens a `.tcraft` picker. On desktop, the picker starts in
   `Samples` under the data folder and offers the bundled `Material Ball.tcraft`. In the browser,
   the picker uses local files.
 - **File › New project...** opens a setup form with BASIC SETTINGS (*Select...* a mesh file,
   the project template, the document resolution; Create waits for a mesh) and ADVANCED SETTINGS (normal
   map format, *Use UV Tile workflow*, *Import cameras*, *Rebuild mesh UVs*, *Import baked maps*, physical size, color
-  management). The project is named after the mesh file. Settings TextureCraft does not have yet
-  (choosing tangent space per vertex, UV tiles as separate texture sets, a custom unit scale, OpenColorIO)
-  are shown disabled with a hint, and tangent space per fragment is shown ticked, as the app always works that way; projects use Legacy color
+  management). The project is named after the mesh file. *Compute tangent space per fragment* is
+  checked and disabled because TextureCraft always uses this mode. Using separate texture sets per
+  UV tile, a custom unit scale, and OpenColorIO are also unavailable. Projects use Legacy color
   management. In the browser, *Select...* opens the browser's file picker.
 - **UDIM / UV tiles:** detected on import or switched on later, with a resolution per tile (blurs,
   other filters and height-to-normal slopes keep their size in UV space at any tile resolution)

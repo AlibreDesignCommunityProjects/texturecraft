@@ -99,8 +99,17 @@ fn vs_mesh(v: VIn, @builtin(instance_index) instance_index: u32) -> VOut {
 
 @vertex
 fn vs_uv(v: VIn) -> VOut {
+    return uv_vertex(v.uv, v.uv);
+}
+
+@vertex
+fn vs_uv_tiles(@location(0) vertex: vec4<f32>) -> VOut {
+    return uv_vertex(vertex.xy, vertex.zw);
+}
+
+fn uv_vertex(view: vec2<f32>, atlas: vec2<f32>) -> VOut {
     var o: VOut;
-    let scaled = vec2<f32>(v.uv.x * 2.0 - 1.0, 1.0 - v.uv.y * 2.0) * g.uv_xform.xy;
+    let scaled = vec2<f32>(view.x * 2.0 - 1.0, 1.0 - view.y * 2.0) * g.uv_xform.xy;
 
     // The rotation turns the square in pixels, not in clip space, so it stays square on a wide view
     let aspect = g.uv_rotation.z;
@@ -109,10 +118,7 @@ fn vs_uv(v: VIn) -> VOut {
     let turned = vec2<f32>((c * scaled.x * aspect - s * scaled.y) / aspect, s * scaled.x * aspect + c * scaled.y);
     let p = turned + g.uv_xform.zw;
     o.clip = vec4<f32>(p, 0.5, 1.0);
-    o.wpos = v.pos;
-    o.nrm = v.nrm;
-    o.tan = v.tan;
-    o.uv = v.uv;
+    o.uv = atlas;
     return o;
 }
 
