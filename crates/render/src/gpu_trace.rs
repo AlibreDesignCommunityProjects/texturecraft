@@ -1031,11 +1031,9 @@ mod tests {
         gpu_on(Headless::new())
     }
 
-    #[test]
-    fn post_effects_resolve_after_gpu_denoise() {
-        use crate::trace::post_effect_tests::{SAMPLES, SIZE, accumulations, assert_each_effect};
+    fn upload_post_effect_fixture(headless: &Headless, tracer: &mut GpuTracer, rows: impl Iterator<Item = [[f32; 4]; 4]>) {
+        use crate::trace::post_effect_tests::{SAMPLES, SIZE};
 
-        let Some((headless, mut tracer)) = gpu() else { return };
         let [width, height] = SIZE;
         let (device, queue) = (&headless.device, &headless.queue);
         let mut encoder = device.create_command_encoder(&Default::default());
@@ -1043,25 +1041,52 @@ mod tests {
         queue.submit([encoder.finish()]);
         tracer.samples = SAMPLES;
         let acc = tracer.acc.as_ref().unwrap();
-        let rows: Vec<_> = accumulations().collect();
+        let rows: Vec<_> = rows.collect();
         for (kind, buffer) in acc.acc.iter().enumerate() {
             let data: Vec<_> = rows.iter().map(|pixel| pixel[kind]).collect();
             queue.write_buffer(buffer, 0, bytemuck::cast_slice(&data));
         }
+    }
+
+    fn resolve_post_effect_fixture(headless: &Headless, tracer: &mut GpuTracer, output: &wgpu::Texture, display: &TraceDisplay) -> Vec<u8> {
+        let (device, queue) = (&headless.device, &headless.queue);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        assert!(tracer.resolve(device, queue, &mut encoder, display, &output.create_view(&Default::default())));
+        queue.submit([encoder.finish()]);
+        crate::readback::Readback::blocking(device, queue, output).unwrap().2
+    }
+
+    #[test]
+    fn post_effects_resolve_after_gpu_denoise() {
+        use crate::trace::post_effect_tests::{SAMPLES, SIZE, accumulations, assert_each_effect};
+
+        let Some((headless, mut tracer)) = gpu() else { return };
+        let [width, height] = SIZE;
+        upload_post_effect_fixture(&headless, &mut tracer, accumulations());
+        let device = &headless.device;
         let output = GpuTracer::output_texture(device, width, height);
-        let view = output.create_view(&Default::default());
-        let mut resolve = |display: &TraceDisplay| {
-            let mut encoder = device.create_command_encoder(&Default::default());
-            assert!(tracer.resolve(device, queue, &mut encoder, display, &view));
-            queue.submit([encoder.finish()]);
-            crate::readback::Readback::blocking(device, queue, &output).unwrap().2
-        };
+        let mut resolve = |display: &TraceDisplay| resolve_post_effect_fixture(&headless, &mut tracer, &output, display);
         let display = TraceDisplay::from_display(&texturecraft_core::project::DisplaySettings::default());
         let raw = resolve(&display);
         let display = TraceDisplay { denoise: true, ..display };
         assert_ne!(resolve(&display), raw, "the fixture visibly exercises the denoiser");
         assert_each_effect(|effects| resolve(&TraceDisplay { effects, ..display }));
         assert_eq!(tracer.samples(), SAMPLES);
+    }
+
+    #[test]
+    fn post_effect_bloom_uses_visible_gpu_environment_radiance() {
+        use crate::trace::post_effect_tests::{SAMPLES, SIZE, assert_environment_bloom, environment_accumulations};
+
+        let Some((headless, mut tracer)) = gpu() else { return };
+        let [width, height] = SIZE;
+        let output = GpuTracer::output_texture(&headless.device, width, height);
+        assert_environment_bloom(|brightness, displays| {
+            upload_post_effect_fixture(&headless, &mut tracer, environment_accumulations(brightness));
+            let results = displays.map(|display| resolve_post_effect_fixture(&headless, &mut tracer, &output, &display));
+            assert_eq!(tracer.samples(), SAMPLES);
+            results
+        });
     }
 
     /// A tracer on a device whose buffers hold at most 256 MiB, as wgpu's default limits do: a GPU's

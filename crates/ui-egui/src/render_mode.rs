@@ -499,7 +499,7 @@ fn start(app: &TextureCraftApp, ctx: &egui::Context, key: String, size: (u32, u3
                     work.display.effects = requested();
                     let Some(frame) = work.step() else { break };
                     let failed_effects = match &frame {
-                        Err(FrameError::Effects(effects, _)) => Some(*effects),
+                        Err(FrameError::Resolve(effects, _)) => Some(*effects),
                         _ => None,
                     };
                     if !publish(frame) {
@@ -644,7 +644,7 @@ fn show_cpu(app: &mut TextureCraftApp, ui: &mut Ui, rect: Rect) {
         if let Some(result) = latest {
             let frame = match result {
                 Ok(frame) => frame,
-                Err(FrameError::Effects(failed, error)) => {
+                Err(FrameError::Resolve(failed, error)) => {
                     // Native requests can coalesce away a change before the worker sees it
                     app.render.cpu_effect_error = Some((failed, error));
                     paint(ui, rect, app.render.texture.as_ref().map(TextureHandle::id));

@@ -32,6 +32,42 @@ pub(crate) fn accumulations() -> impl Iterator<Item = [[f32; 4]; 4]> {
     })
 }
 
+pub(crate) fn environment_accumulations(brightness: f32) -> impl Iterator<Item = [[f32; 4]; 4]> {
+    let [width, height] = SIZE;
+    (0..width * height).map(move |i| {
+        let (x, y) = (i % width, i / width);
+        let radiance = if (12..20).contains(&x) && (8..16).contains(&y) { brightness } else { 0.25 };
+        let sum = radiance * SAMPLES as f32;
+        [[0.0; 4], [0.0; 4], [0.0; 4], [sum, sum, sum, 0.0]]
+    })
+}
+
+pub(crate) fn assert_environment_bloom(mut render: impl FnMut(f32, [TraceDisplay; 4]) -> [Vec<u8>; 4]) {
+    let display = TraceDisplay {
+        exposure: 1.0,
+        aces: false,
+        denoise: true,
+        env_opacity: 1.0,
+        background: [[1.0; 3], [0.0; 3]],
+        ..TraceDisplay::from_display(&DisplaySettings::default())
+    };
+    let bloom = TraceEffects { bloom: 1.0, ..TraceEffects::default() };
+    let inputs = [
+        display,
+        TraceDisplay { effects: bloom, ..display },
+        TraceDisplay { env_opacity: 0.0, ..display },
+        TraceDisplay { env_opacity: 0.0, effects: bloom, ..display },
+    ];
+    let [plain, glow, hidden, hidden_glow] = render(2.0, inputs);
+    let [brighter, brighter_glow, ..] = render(8.0, inputs);
+    let neighbor = ((12 * SIZE[0] + 11) * 4) as usize;
+
+    assert_eq!(plain, brighter, "tone mapping clips both highlights to the same visible brightness");
+    assert!(glow[neighbor] > plain[neighbor], "the visible environment blooms into an adjacent miss");
+    assert!(brighter_glow[neighbor] > glow[neighbor], "glow measures HDR radiance before tone mapping");
+    assert_eq!(hidden, hidden_glow, "neither the hidden environment nor the plain studio background emits glow");
+}
+
 pub(crate) fn assert_each_effect(mut output: impl FnMut(TraceEffects) -> Vec<u8>) {
     let [width, _] = SIZE;
     let pixel = |data: &[u8], x, y| data[((y * width + x) * 4) as usize];
@@ -57,15 +93,20 @@ pub(crate) fn assert_each_effect(mut output: impl FnMut(TraceEffects) -> Vec<u8>
     assert_eq!(output(disabled), plain, "disabling effects restores the original output");
 }
 
-#[test]
-fn post_effects_resolve_after_cpu_denoise() {
+fn cpu_fixture(rows: impl Iterator<Item = [[f32; 4]; 4]>) -> Tracer {
     let [width, height] = SIZE;
     let mut tracer = Tracer::new(width, height);
     tracer.samples = SAMPLES;
-    for (pixel, [hit, albedo, normal, _]) in tracer.acc.iter_mut().zip(accumulations()) {
+    for (pixel, [hit, albedo, normal, environment]) in tracer.acc.iter_mut().zip(rows) {
         let rgb = |[r, g, b, _]| Vec3::new(r, g, b);
-        *pixel = Px { hit: rgb(hit), hit_lum2: hit[3], albedo: rgb(albedo), normal: rgb(normal), depth: normal[3], env: Vec3::ZERO, hits: albedo[3] };
+        *pixel = Px { hit: rgb(hit), hit_lum2: hit[3], albedo: rgb(albedo), normal: rgb(normal), depth: normal[3], env: rgb(environment), hits: albedo[3] };
     }
+    tracer
+}
+
+#[test]
+fn post_effects_resolve_after_cpu_denoise() {
+    let tracer = cpu_fixture(accumulations());
     let display = TraceDisplay::from_display(&DisplaySettings::default());
     let raw = tracer.rgba8(&display);
     let display = TraceDisplay { denoise: true, ..display };
@@ -75,5 +116,20 @@ fn post_effects_resolve_after_cpu_denoise() {
         let during = tracer.rgba8(&TraceDisplay { effects, ..display });
         assert_eq!(finished.try_rgba8(effects).unwrap(), during, "editing a finished render uses the same denoised input");
         during
+    });
+}
+
+#[test]
+fn post_effect_bloom_uses_visible_cpu_environment_radiance() {
+    assert_environment_bloom(|brightness, displays| {
+        let tracer = cpu_fixture(environment_accumulations(brightness));
+        let finished = tracer.try_freeze_display(&displays[0]).unwrap();
+        displays.map(|display| {
+            let rgba = tracer.rgba8(&display);
+            if display.env_opacity == 1.0 {
+                assert_eq!(finished.try_rgba8(display.effects).unwrap(), rgba, "effect edits retain HDR input in the finished frame");
+            }
+            rgba
+        })
     });
 }

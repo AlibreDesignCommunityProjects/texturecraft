@@ -138,13 +138,13 @@ fn trace_scene(i: u32) -> vec4<f32> {
     return vec4<f32>(select(vec3<f32>(0.0), mean, hits > 0.0), hits / n);
 }
 
-fn trace_backdrop(xy: vec2<u32>) -> vec3<f32> {
+fn trace_backdrop(xy: vec2<u32>, glow: vec3<f32>) -> vec3<f32> {
     let uv = (vec2<f32>(xy) + 0.5) / vec2<f32>(Q.size.xy);
     let i = xy.y * Q.size.x + xy.x;
     let misses = f32(max(Q.size.z, 1u)) - acc_alb[i].w;
-    let back = backdrop(uv);
+    let back = backdrop(uv) + tonemap(glow);
     if (misses > 0.0) {
-        return mix(back, tonemap(acc_env[i].rgb / misses), clamp(Q.display.z, 0.0, 1.0));
+        return mix(back, tonemap(acc_env[i].rgb / misses + glow), clamp(Q.display.z, 0.0, 1.0));
     }
     return back;
 }
@@ -152,14 +152,16 @@ fn trace_backdrop(xy: vec2<u32>) -> vec3<f32> {
 fn shade_px(xy: vec2<i32>) -> vec3<f32> {
     let p = vec2<u32>(clamp(xy, vec2<i32>(0), vec2<i32>(Q.size.xy) - 1));
     let scene = trace_scene(p.y * Q.size.x + p.x);
-    return mix(trace_backdrop(p), tonemap(scene.rgb), scene.a);
+    return mix(trace_backdrop(p, vec3<f32>(0.0)), tonemap(scene.rgb), scene.a);
 }
 
 fn bloom_texel(p: vec2<u32>) -> vec3<f32> {
     let i = Q.bloom_from.z + p.y * Q.bloom_from.x + p.x;
     if (Q.bloom_from.w == 1u) {
         let scene = trace_scene(i);
-        return scene.rgb * scene.a;
+        // The environment accumulator contains only misses, making this contribution premultiplied
+        let environment = acc_env[i].rgb * (clamp(Q.display.z, 0.0, 1.0) / f32(max(Q.size.z, 1u)));
+        return scene.rgb * scene.a + environment;
     }
     return dst[i].rgb;
 }
@@ -228,12 +230,11 @@ fn resolve(@builtin(global_invocation_id) id: vec3<u32>) {
     let center = vec2<f32>(id.xy) + 0.5;
     let uv = center / vec2<f32>(Q.size.xy);
     let scene = trace_scene(id.y * Q.size.x + id.x);
-    let back = trace_backdrop(id.xy);
-    let base = mix(back, tonemap(scene.rgb), scene.a);
+    let base = mix(trace_backdrop(id.xy, vec3<f32>(0.0)), tonemap(scene.rgb), scene.a);
     var color = base;
     if (Q.effects.x > 0.0) {
         let glow = sample_bloom(uv) * Q.effects.x;
-        color = mix(back + tonemap(glow), tonemap(scene.rgb + glow), scene.a);
+        color = mix(trace_backdrop(id.xy, glow), tonemap(scene.rgb + glow), scene.a);
     }
     if (Q.effects.z > 0.0) {
         let xy = vec2<i32>(id.xy);

@@ -5,7 +5,7 @@ use texturecraft_core::project::DisplaySettings;
 use texturecraft_geom::glam::{Vec2, Vec3};
 
 use super::trace_pixel::TracePixel;
-use super::{TraceDisplay, tonemap};
+use super::{TraceDisplay, backdrop};
 
 // Match the viewport bloom pyramid and its scene-linear calibration
 pub(crate) const BLOOM_LEVELS: usize = 5;
@@ -90,8 +90,9 @@ fn bright_pass(color: Vec3, exposure: f32) -> Vec3 {
     color * (soft.max(brightness - BLOOM_THRESHOLD) / brightness.max(BLOOM_EPSILON))
 }
 
-fn bloom(size: [u32; 2], exposure: f32, pixel: &(impl Fn(usize) -> TracePixel + Sync)) -> Result<Vec<Vec3>, TryReserveError> {
+fn bloom(size: [u32; 2], display: &TraceDisplay, pixel: &(impl Fn(usize) -> TracePixel + Sync)) -> Result<Vec<Vec3>, TryReserveError> {
     let sizes = bloom_sizes(size);
+    let env_opacity = display.env_opacity.clamp(0.0, 1.0);
     let mut levels: [Vec<Vec3>; BLOOM_LEVELS] = std::array::from_fn(|_| Vec::new());
     for (level, dims) in sizes.into_iter().enumerate() {
         let count = pixel_count(dims);
@@ -102,7 +103,7 @@ fn bloom(size: [u32; 2], exposure: f32, pixel: &(impl Fn(usize) -> TracePixel + 
             if let Some(previous) = previous.last() {
                 downsample(uv, sizes[level - 1], &|i| previous[i])
             } else {
-                bright_pass(downsample(uv, size, &|i| pixel(i).premultiplied()), exposure)
+                bright_pass(downsample(uv, size, &|i| pixel(i).premultiplied(env_opacity)), display.exposure)
             }
         });
         colors.collect_into_vec(&mut current[0]);
@@ -129,7 +130,7 @@ fn grain(encoded: Vec3, xy: Vec2, amount: f32) -> Vec3 {
 
 pub(super) fn encode(size: [u32; 2], display: &TraceDisplay, pixel: impl Fn(usize) -> TracePixel + Sync) -> Result<Vec<u8>, TryReserveError> {
     let effects = display.effects;
-    let glow = if effects.bloom > 0.0 { bloom(size, display.exposure, &pixel)? } else { Vec::new() };
+    let glow = if effects.bloom > 0.0 { bloom(size, display, &pixel)? } else { Vec::new() };
     let bloom_size = bloom_sizes(size)[0];
     let width = size[0] as usize;
     let count = pixel_count(size);
@@ -138,23 +139,26 @@ pub(super) fn encode(size: [u32; 2], display: &TraceDisplay, pixel: impl Fn(usiz
     rgba.resize(count * 4, 0);
 
     rgba.par_chunks_exact_mut(4).enumerate().for_each(|(i, out)| {
+        let uv = pixel_uv(i, size);
         let source = pixel(i);
-        let base = source.shade(display);
+        let studio = backdrop(uv, display);
+        let base = source.shade(display, studio, Vec3::ZERO);
         let mut color = base;
         if !glow.is_empty() {
-            let amount = sample(pixel_uv(i, size), bloom_size, &|i| glow[i]) * (effects.bloom * BLOOM_GAIN);
-            color = (source.backdrop + tonemap(amount, display)).lerp(tonemap(source.scene + amount, display), source.coverage);
+            let amount = sample(uv, bloom_size, &|i| glow[i]) * (effects.bloom * BLOOM_GAIN);
+            color = source.shade(display, studio, amount);
         }
         if effects.sharpen > 0.0 {
             let left = if i % width == 0 { i } else { i - 1 };
             let right = if i % width == width - 1 { i } else { i + 1 };
             let below = if i < count - width { i + width } else { i };
             let above = if i >= width { i - width } else { i };
-            let blurred = (pixel(left).shade(display) + pixel(right).shade(display) + pixel(above).shade(display) + pixel(below).shade(display)) * 0.25;
+            let shade = |index| pixel(index).shade(display, backdrop(pixel_uv(index, size), display), Vec3::ZERO);
+            let blurred = (shade(left) + shade(right) + shade(above) + shade(below)) * 0.25;
             color = (color + (base - blurred) * effects.sharpen * SHARPEN_GAIN).max(Vec3::ZERO);
         }
         if effects.vignette > 0.0 {
-            let radius = (pixel_uv(i, size) * 2.0 - Vec2::ONE).length() * VIGNETTE_CORNER_SCALE;
+            let radius = (uv * 2.0 - Vec2::ONE).length() * VIGNETTE_CORNER_SCALE;
             color *= 1.0 - effects.vignette * radius * radius * radius;
         }
 

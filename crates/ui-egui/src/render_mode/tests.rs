@@ -123,6 +123,15 @@ fn post_effect_edits_update_the_finished_cpu_render_and_saved_pixels() {
     let job = app.render.job.as_ref().unwrap().latest.clone();
     let elapsed = app.render.elapsed;
     let baseline = app.render.shown.as_ref().unwrap().2.clone();
+    let inject_failure = |effects| {
+        *job.lock().unwrap() = Some(Err(super::FrameError::resolving(effects, "injected resolve allocation failure".into())));
+    };
+    let disabled = super::display(&app).effects;
+
+    inject_failure(disabled);
+    context.run_ui(Default::default(), |ui| super::show_cpu(&mut app, ui, rect)).drop_without_applying_deltas();
+    assert!(app.render.effect_error(disabled).is_some(), "even the default resolve can fail recoverably");
+    assert!(Arc::ptr_eq(&job, &app.render.job.as_ref().unwrap().latest), "a default resolve failure must keep the finished render");
 
     texturecraft_engine::execute(&mut app.session, "display.set", &serde_json::json!({"postEffects": true, "vignette": 1.0})).unwrap();
     frame(&mut app);
@@ -135,8 +144,7 @@ fn post_effect_edits_update_the_finished_cpu_render_and_saved_pixels() {
     assert_eq!(craft_image_codecs::decode(&png).unwrap().to_rgba8(), app.render.shown.as_ref().unwrap().2);
 
     let failed = super::display(&app).effects;
-    let effect_error = || Err(super::FrameError::Effects(failed, "injected effect allocation failure".into()));
-    *job.lock().unwrap() = Some(effect_error());
+    inject_failure(failed);
     context.run_ui(Default::default(), |ui| super::show_cpu(&mut app, ui, rect)).drop_without_applying_deltas();
     assert!(app.render.effect_error(failed).is_some());
     assert!(Arc::ptr_eq(&job, &app.render.job.as_ref().unwrap().latest), "a post-processing failure must keep the finished render");
@@ -149,7 +157,7 @@ fn post_effect_edits_update_the_finished_cpu_render_and_saved_pixels() {
     assert!(app.render.effect_error(failed).is_some(), "a round trip to failed settings can reveal the failure even if native requests coalesce");
     assert!(Arc::ptr_eq(&job, &app.render.job.as_ref().unwrap().latest), "changing effects recovers without tracing again");
 
-    *job.lock().unwrap() = Some(effect_error());
+    inject_failure(failed);
     context.run_ui(Default::default(), |ui| super::show_cpu(&mut app, ui, rect)).drop_without_applying_deltas();
     assert!(app.render.effect_error(current).is_none(), "a late failure cannot invalidate the frame for new settings");
     assert!(app.render.effect_error(failed).is_some(), "a late failure remains associated with the settings that produced it");

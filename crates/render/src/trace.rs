@@ -438,7 +438,7 @@ impl Tracer {
     /// Resolve the frame, reporting allocation failures from the denoiser and the output image.
     pub fn try_rgba8(&self, d: &TraceDisplay) -> Result<Vec<u8>, std::collections::TryReserveError> {
         let denoised = if d.denoise { self.denoise()? } else { Vec::new() };
-        trace_effects::encode([self.width, self.height], d, |i| self.trace_pixel(i, d, &denoised))
+        trace_effects::encode([self.width, self.height], d, |i| self.trace_pixel(i, &denoised))
     }
 
     /// Keep just the post-processing inputs, so a finished render can release its trace data.
@@ -446,19 +446,17 @@ impl Tracer {
         let denoised = if d.denoise { self.denoise()? } else { Vec::new() };
         let mut pixels = Vec::new();
         pixels.try_reserve_exact(self.acc.len())?;
-        (0..self.acc.len()).into_par_iter().map(|i| self.trace_pixel(i, d, &denoised)).collect_into_vec(&mut pixels);
+        (0..self.acc.len()).into_par_iter().map(|i| self.trace_pixel(i, &denoised)).collect_into_vec(&mut pixels);
         Ok(TraceImage { size: [self.width, self.height], samples: self.samples, pixels, display: *d })
     }
 
-    fn trace_pixel(&self, i: usize, d: &TraceDisplay, denoised: &[Vec3]) -> TracePixel {
+    fn trace_pixel(&self, i: usize, denoised: &[Vec3]) -> TracePixel {
         let px = &self.acc[i];
         let n = self.samples.max(1) as f32;
-        let uv = Vec2::new(((i % self.width as usize) as f32 + 0.5) / self.width as f32, ((i / self.width as usize) as f32 + 0.5) / self.height as f32);
         let misses = n - px.hits;
-        let back = backdrop(uv, d);
-        let backdrop = if misses > 0.0 { back.lerp(tonemap(px.env / misses, d), d.env_opacity.clamp(0.0, 1.0)) } else { back };
+        let environment = if misses > 0.0 { px.env / misses } else { Vec3::ZERO };
         let scene = if px.hits > 0.0 { denoised.get(i).copied().unwrap_or(px.hit / px.hits.max(1.0)) } else { Vec3::ZERO };
-        TracePixel { scene, coverage: px.hits / n, backdrop }
+        TracePixel { scene, coverage: px.hits / n, environment }
     }
 }
 
