@@ -12,6 +12,7 @@ use crate::{EngineError, Result, Session, cmd};
 
 /// The command [`set_material`] runs as
 const CMD: &str = "layer.fill.material";
+pub(crate) const BLEND_LABEL: &str = "Blend two materials";
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -66,7 +67,7 @@ fn blend_materials(session: &mut Session, params: &Value) -> Result<Value> {
     let plain = |key| strp(params, key).and_then(find).filter(|m| !m.smart).ok_or_else(|| bad(BLEND, format!("`{key}` must name a plain built-in material")));
     let (base, overlay) = (plain("base")?, plain("overlay")?);
     let ts = session.ts();
-    let (lower, upper) = session.edit("Blend two materials", |s| {
+    let (lower, upper) = session.edit(BLEND_LABEL, |s| {
         let project = &mut s.doc.project;
         let channels = project.texture_set(ts)?.channel_list();
         let lower_fill = whole_fill(project, base, &channels)?;

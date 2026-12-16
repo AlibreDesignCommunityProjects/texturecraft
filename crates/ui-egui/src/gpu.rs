@@ -3877,7 +3877,7 @@ pub(crate) mod tests {
     #[test]
     fn material_blend_updates_the_display_texture_when_the_mask_is_painted() {
         use texturecraft_render::readback::Readback;
-        let Ok(mut gpu) = Headless::for_tests() else { return };
+        let Some(mut gpu) = Headless::for_required_tests() else { return };
         let mut session = Session::new_project("Material blend", primitives::plane(1.0, 1), "builtin:plane", None, 128).unwrap();
         execute(&mut session, "material.blend", &json!({"base":"steel", "overlay":"copper"})).unwrap();
         let mut link = link();

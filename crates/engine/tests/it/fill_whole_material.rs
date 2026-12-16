@@ -63,6 +63,35 @@ fn material_blend_paints_and_exports_one_weight_and_survives_reload() {
 }
 
 #[test]
+fn material_blend_redo_restores_the_overlay_mask_when_still_selected() {
+    let mut s = session();
+    let reply = execute(&mut s, "material.blend", &json!({"base": "steel", "overlay": "copper"})).unwrap();
+    let overlay = LayerId(reply["overlay"].as_u64().unwrap());
+    s.undo().unwrap();
+    s.redo().unwrap();
+
+    assert_eq!(s.selected_layer(), Some(overlay));
+    assert_eq!(s.target, texturecraft_engine::StackTarget::Mask);
+    execute(&mut s, "tool.material", &json!({"maskValue": 1.0})).unwrap();
+    execute(&mut s, "tool.strokeUv", &json!({"points": [[0.5, 0.5], [0.5, 0.5]]})).unwrap();
+    let mask = s.project().layer(overlay).unwrap().mask.as_ref().unwrap();
+    assert!(mask.effects.iter().any(|effect| s.doc.pixels.masks.get(&effect.id).is_some_and(|image| image.allocated_count() > 0)));
+}
+
+#[test]
+fn material_blend_redo_respects_a_different_selection_made_after_undo() {
+    let mut s = session();
+    let original = s.selected_layer().unwrap();
+    execute(&mut s, "mask.add.white", &Value::Null).unwrap();
+    execute(&mut s, "material.blend", &json!({"base": "steel", "overlay": "copper"})).unwrap();
+    s.undo().unwrap();
+    execute(&mut s, "layer.select", &json!({"layer": original.0, "target": "content"})).unwrap();
+    s.redo().unwrap();
+    assert_eq!(s.selected_layer(), Some(original));
+    assert_eq!(s.target, texturecraft_engine::StackTarget::Content);
+}
+
+#[test]
 fn material_blend_resets_transmission_where_steel_covers_glass() {
     let mut s = session();
     execute(&mut s, "material.blend", &json!({"base": "glass", "overlay": "steel"})).unwrap();
