@@ -66,12 +66,13 @@ pub(crate) fn show(app: &mut TextureCraftApp, ctx: &egui::Context) {
         egui::ScrollArea::vertical().max_height(ctx.content_rect().height() * 0.5).auto_shrink([false, true]).show(ui, |ui| {
             for (i, set) in project.texture_sets.iter().enumerate() {
                 ui.horizontal_wrapped(|ui| {
+                    let name = trf("{number}. {name}", &[("number", &(i + 1)), ("name", &set.name)]);
                     if i == picker.from {
-                        let label = trf("{name} (source)", &[("name", &set.name)]);
+                        let label = trf("{name} (source)", &[("name", &name)]);
                         ui.add_enabled(false, egui::Checkbox::new(&mut picker.chosen[i], label));
                         return;
                     }
-                    let row = ui.checkbox(&mut picker.chosen[i], &set.name);
+                    let row = ui.checkbox(&mut picker.chosen[i], name);
                     let missing = source.channels.keys().filter(|ch| !set.has_channel(**ch)).map(|ch| tr(ch.label())).collect::<Vec<_>>();
                     if !missing.is_empty() {
                         let note = trf("Missing {channels}", &[("channels", &missing.join(", "))]);

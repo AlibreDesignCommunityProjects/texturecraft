@@ -453,7 +453,9 @@ fn instance_targets_mark_the_source_and_warn_about_missing_channels() {
     right_click(&mut h, at);
     h.get_by_label("Instantiate across texture sets").click();
     h.run_steps(SETTLE_FRAMES);
-    assert!(h.get_by_role_and_label(egui::Role::CheckBox, "Original (source)").accesskit_node().is_disabled());
+    let original = format!("{}. Original (source)", from + 1);
+    let destination = format!("{}. Destination", to + 1);
+    assert!(h.get_by_role_and_label(egui::Role::CheckBox, &original).accesskit_node().is_disabled());
     h.get_by_label("Missing Metallic");
     assert!(!h.get_by_label("Create instances").accesskit_node().is_disabled());
     h.get_by_label("Select none").click();
@@ -461,10 +463,10 @@ fn instance_targets_mark_the_source_and_warn_about_missing_channels() {
     assert!(h.get_by_label("Create instances").accesskit_node().is_disabled());
     h.get_by_label("Select all").click();
     h.run_steps(3);
-    h.get_by_role_and_label(egui::Role::CheckBox, "Destination").click();
+    h.get_by_role_and_label(egui::Role::CheckBox, &destination).click();
     h.run_steps(3);
     assert!(h.get_by_label("Create instances").accesskit_node().is_disabled());
-    h.get_by_role_and_label(egui::Role::CheckBox, "Destination").click();
+    h.get_by_role_and_label(egui::Role::CheckBox, &destination).click();
     h.run_steps(3);
     assert_eq!(h.state().session.history_labels(), history);
     h.get_by_label("Create instances").focus();
@@ -478,12 +480,42 @@ fn instance_targets_mark_the_source_and_warn_about_missing_channels() {
 }
 
 #[test]
+fn instance_targets_distinguish_sets_with_duplicate_names() {
+    let mut mesh = texturecraft_engine::geom::primitives::material_ball();
+    mesh.materials.push("Extra".into());
+    let mut s = texturecraft_engine::Session::new_project("t", mesh, "builtin:material_ball", None, 256).unwrap();
+    let src = LayerId(id(execute(&mut s, "layer.add.fill", &json!({})).unwrap(), "layer"));
+    for ts in [1, 2] {
+        execute(&mut s, "textureSet.rename", &json!({"ts": ts, "name": "Trim"})).unwrap();
+    }
+    let untouched = s.doc.project.texture_sets[1].stack.clone();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1600.0, 1200.0))
+        .with_context_setup(texturecraft_ui_egui::framework::install_headless)
+        .build_eframe(|cc| TextureCraftApp::new(cc, s));
+    h.run_steps(SETTLE_FRAMES);
+    let ctx = h.ctx.clone();
+    texturecraft_ui_egui::menus::invoke(h.state_mut(), &ctx, "layer.instantiateAll");
+    h.run_steps(SETTLE_FRAMES);
+    h.get_by_role_and_label(egui::Role::CheckBox, "2. Trim").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(egui::Role::CheckBox, "3. Trim");
+    h.get_by_label("Create instances").click();
+    h.run_steps(SETTLE_FRAMES);
+    let project = &h.state().session.doc.project;
+    assert_eq!(project.texture_sets[1].stack, untouched);
+    let created = *project.texture_sets[2].stack.last().unwrap();
+    assert_eq!(project.layer(created).unwrap().instance_source(), Some(src));
+}
+
+#[test]
 fn instance_targets_escape_and_mesh_changes_cancel_without_editing() {
     let (mut h, _) = harness();
     let history = h.state().session.history_labels();
-    let ctx = h.ctx.clone();
+    h.state_mut().ui.keymap.insert("layer.instantiateAll".into(), "F7".into());
+    h.run_steps(2);
     for change_mesh in [false, true] {
-        texturecraft_ui_egui::menus::invoke(h.state_mut(), &ctx, "layer.instantiateAll");
+        h.key_press(egui::Key::F7);
         h.run_steps(SETTLE_FRAMES);
         h.get_by_label("Create instances");
         if change_mesh {

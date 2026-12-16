@@ -1420,7 +1420,10 @@ fn layer_context_menu(app: &mut TextureCraftApp, ui: &mut Ui, layer: &Layer, con
         crate::instance_targets::open(app, layer.id);
         ui.close();
     }
-    run(app, ui, tr("Copy to all texture sets"), "layer.instantiateAll", json!({"layer": layer_id, "copy": true}), many_sets);
+    if ui.add_enabled(many_sets, egui::Button::new(tr("Copy to all texture sets"))).clicked() {
+        app.run("layer.instantiateAll", json!({"layer": layer_id, "copy": true}));
+        ui.close();
+    }
     run(app, ui, tr("Remove layer(s)"), "layer.remove", json!({"layer": layer_id}), true);
     run(app, ui, tr("Group layer(s)"), "layer.group", json!({"layer": layer_id}), true);
     blending_options_menu(app, ui, layer);
