@@ -49,8 +49,13 @@ const VALUE_DECIMALS: usize = 3;
 /// Space kept around a printed value; a value closer to one already printed is left out
 const VALUE_SPACING: f32 = 2.0;
 
-/// Edits `levels` over the histograms in `series` (counts and colour, drawn in order); `Some(merge)` per change, `merge` true for a drag's later frames
-pub fn levels_editor(ui: &mut Ui, id_salt: impl std::hash::Hash + std::fmt::Debug, series: &[(&[u32], Color32)], levels: &mut LevelsCurve) -> Option<bool> {
+/// Edits the curve over the drawn histogram and returns the undo merge flag and any focused number field
+pub(crate) fn levels_editor(
+    ui: &mut Ui,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    series: &[(&[u32], Color32)],
+    levels: &mut LevelsCurve,
+) -> (Option<bool>, Option<Id>) {
     let height = EDITOR_HEIGHT;
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     let histogram_top = rect.top() + VALUE_ROW_HEIGHT + HANDLE_HEIGHT;
@@ -119,7 +124,7 @@ pub fn levels_editor(ui: &mut Ui, id_salt: impl std::hash::Hash + std::fmt::Debu
     let open_id = id.with("exact_entry");
     let open = focus_value.is_some() || ui.data(|data| data.get_temp::<ExactEntryOpen>(open_id)).is_some();
     if !open {
-        return edit;
+        return (edit, None);
     }
 
     let fields = [LevelsHandle::InputLow, LevelsHandle::Gamma, LevelsHandle::InputHigh, LevelsHandle::OutputLow, LevelsHandle::OutputHigh];
@@ -147,8 +152,8 @@ pub fn levels_editor(ui: &mut Ui, id_salt: impl std::hash::Hash + std::fmt::Debu
     }
 
     // The row closes once no field is being typed in; a field just asked for focus holds it from the next frame
-    let typing = fields.iter().any(|handle| ui.memory(|memory| memory.has_focus(id.with((handle, "value")))));
-    let keep_open = focus_value.is_some() || typing || invalid;
+    let focused_field = fields.iter().map(|handle| id.with((handle, "value"))).find(|&field| ui.memory(|memory| memory.has_focus(field)));
+    let keep_open = focus_value.is_some() || focused_field.is_some() || invalid;
     ui.data_mut(|data| {
         if keep_open {
             data.insert_temp(open_id, ExactEntryOpen);
@@ -157,7 +162,7 @@ pub fn levels_editor(ui: &mut Ui, id_salt: impl std::hash::Hash + std::fmt::Debu
         }
     });
 
-    edit
+    (edit, focused_field)
 }
 
 /// Properties shows one effect at a time; its old cursor, draft and drag state must not accumulate

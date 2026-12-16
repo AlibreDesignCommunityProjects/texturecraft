@@ -14,8 +14,8 @@ use texturecraft_compose::{BakedMaps, DisplayKind, ImageStore, PixelStore};
 use texturecraft_core::project::DisplaySettings;
 use texturecraft_core::{
     BakedMap, BlendMode, Channel, ChannelKind, ColorSelection, CompareOp, CompareSource, ContentsOffset, CurvatureDetail, CurvatureMode, Effect, EffectKind,
-    Filter, Generator, GeneratorKind, LayerId, LayerKind, Mask, MaskBackground, NormalFormat, ProceduralKind, Project, Projection, Sampling, Source,
-    ThresholdMode,
+    Filter, Generator, GeneratorKind, LayerId, LayerKind, LevelsCurve, Mask, MaskBackground, NormalFormat, ProceduralKind, Project, Projection, Sampling,
+    Source, ThresholdMode,
 };
 use texturecraft_geom::{Mesh, NO_TRI, UvGBuffer, glam::Vec3};
 use texturecraft_texel::{TILE, TileImage};
@@ -72,6 +72,7 @@ mod material_cache_use;
 pub use material_cache_use::MaterialCacheUse;
 
 const NO_PAINT_IMAGE: u32 = u32::MAX;
+const LEVELS_OPCODE: u32 = 20;
 const BAKED_LIGHTING_OPCODE: u32 = 35;
 const NEIGHBOURHOOD_OPCODE: u32 = 36;
 const COMPARE_OPCODE: u32 = 37;
@@ -516,15 +517,17 @@ fn channel_filter(effect: &Effect, channel: Channel, procedural: &mut Procedural
     on_channel.opacity = blend.opacity;
     on_channel.channel_blends.clear();
     on_channel.off_channels.clear();
+
     if let EffectKind::Levels(levels) = &mut on_channel.kind {
         levels.affects = None;
         if channel.kind() != ChannelKind::Color {
-            levels.rgb = [texturecraft_core::LevelsCurve::default(); 3];
+            levels.rgb = [LevelsCurve::default(); 3];
         } else if !channel.is_shaded() && levels.has_component_curves() {
             // The material shader's color path only covers shaded channels
             return None;
         }
     }
+
     content_filter(&on_channel, procedural)
 }
 
@@ -1011,19 +1014,20 @@ fn point_effect(effect: &Effect, inputs: &mut ProceduralInputs) -> Option<Operat
     let mut op = Operation::zeroed();
     let (kind, params) = match &effect.kind {
         EffectKind::Levels(levels) => {
-            // Unclamped Levels keep values outside the input range on the line through it
+            // The shader reads clamp alongside the combined output handles
             op.high[..3].copy_from_slice(&[levels.out_low, levels.out_high, f32::from(u8::from(levels.clamp))]);
-            let mut curves = [[0.0; 5]; 3];
-            for (index, (values, curve)) in curves.iter_mut().zip(levels.rgb).enumerate() {
-                if curve != texturecraft_core::LevelsCurve::default() {
+            let mut component_words = [[0.0; 5]; 3];
+            for (index, (values, curve)) in component_words.iter_mut().zip(levels.rgb).enumerate() {
+                if curve != LevelsCurve::default() {
                     op.ids[2] |= 1 << index;
                     *values = [curve.in_low, curve.in_high, curve.gamma, curve.out_low, curve.out_high];
                 }
             }
             if op.ids[2] != 0 {
-                op.ext[0] = inputs.pack_params(curves.as_flattened())?;
+                op.ext[0] = inputs.pack_params(component_words.as_flattened())?;
             }
-            (20, [levels.in_low, levels.in_high, levels.gamma])
+
+            (LEVELS_OPCODE, [levels.in_low, levels.in_high, levels.gamma])
         }
         EffectKind::Filter(filter) => match filter {
             Invert => (21, [0.0; 3]),

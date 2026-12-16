@@ -5536,28 +5536,31 @@ fn histogram_tiles(width: u32, height: u32) -> Vec<(u32, u32)> {
 
 /// Histogram (`bins` buckets over 0..1) of the values entering effect `effect`: its layer's mask below it, or (a content effect) the layer's `channel` below it where the layer has content, signed values mapped to 0..1, a color's components pooled, on their own and as luminance. Over the texels the mesh covers (in an even sample of tiles on large sets); None for an unknown effect
 pub fn effect_histogram(inp: &Inputs, effect: LayerId, channel: Channel, bins: usize) -> Option<EffectHistogram> {
-    effect_histogram_with_color_map(inp, effect, channel, bins, std::convert::identity)
+    let (owner, _) = inp.project.effect(effect)?;
+    effect_histogram_with_color_map(inp, owner, effect, channel, bins, std::convert::identity)
 }
 
 /// Count the samples immediately before a content Levels effect's combined curve
 pub fn combined_levels_histogram(inp: &Inputs, effect: LayerId, channel: Channel, bins: usize) -> Option<EffectHistogram> {
     let (owner, entry) = inp.project.effect(effect)?;
     let EffectKind::Levels(levels) = &entry.kind else { return None };
-    if channel.kind() != ChannelKind::Color || !levels.remaps(channel) || !inp.project.layer(owner).ok()?.content_effects.iter().any(|e| e.id == effect) {
+
+    if channel.kind() != ChannelKind::Color || !levels.remaps(channel) || !inp.project.layer(owner).ok()?.content_effects.iter().any(|entry| entry.id == effect)
+    {
         return None;
     }
 
-    effect_histogram_with_color_map(inp, effect, channel, bins, |color| levels.apply_rgb_components(color))
+    effect_histogram_with_color_map(inp, owner, effect, channel, bins, |color| levels.apply_rgb_components(color))
 }
 
 fn effect_histogram_with_color_map(
     inp: &Inputs,
+    owner: LayerId,
     effect: LayerId,
     channel: Channel,
     bins: usize,
     map_color: impl Fn([f32; 3]) -> [f32; 3] + Sync,
 ) -> Option<EffectHistogram> {
-    let (owner, _) = inp.project.effect(effect)?;
     let bins = bins.max(1);
     let (cut, in_mask) = cut_below(inp.project, owner, effect)?;
     let cut_inp = Inputs { project: &cut, preview: None, block_scales: inp.block_scales.clone(), ..*inp };

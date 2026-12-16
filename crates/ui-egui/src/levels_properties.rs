@@ -29,8 +29,25 @@ pub(crate) fn levels_properties(app: &mut TextureCraftApp, ui: &mut Ui, layer: &
     let channel = levels.affects.or(choices.iter().copied().flatten().next()).unwrap_or(Channel::BaseColor);
 
     let shows_colors = is_content && channel.kind() == ChannelKind::Color;
+    let project_id = app.session.project_id;
     let display_id = egui::Id::unique(("levels_display", effect_id.0));
-    let mut display = if shows_colors { ui.data(|data| data.get_temp(display_id)).unwrap_or_default() } else { LevelsDisplay::Luminance };
+    let mut display = if shows_colors {
+        ui.data(|data| data.get_temp::<(u64, LevelsDisplay)>(display_id))
+            .filter(|(project, _)| *project == project_id)
+            .map(|(_, view)| view)
+            .unwrap_or_default()
+    } else {
+        LevelsDisplay::Luminance
+    };
+
+    // Effect IDs can repeat when a command batch replaces the project between frames
+    let editor_owner = egui::Id::unique(("levels_owner", project_id, effect_id, channel));
+    let pending_display_id = egui::Id::unique("levels_pending_display");
+    let pending_display = ui
+        .data_mut(|data| data.remove_temp::<Option<(egui::Id, LevelsDisplay)>>(pending_display_id))
+        .flatten()
+        .filter(|(owner, _)| shows_colors && *owner == editor_owner)
+        .map(|(_, view)| view);
     let tokens = Tokens::get(ui.ctx());
 
     let has_rgb_curves = shows_colors && levels.has_component_curves();
@@ -45,6 +62,7 @@ pub(crate) fn levels_properties(app: &mut TextureCraftApp, ui: &mut Ui, layer: &
     let mut edited = curve_for(display);
     let mut edit = None;
     let mut reset_all = false;
+
     PropertySheet::show(ui, ("levels_sheet", effect_id.0), |sheet| {
         let target = if is_content { affects_name(levels.affects) } else { tr("Mask").to_string() };
         sheet.section(&trf("Levels - {target}", &[("target", &target)]), false);
@@ -60,30 +78,48 @@ pub(crate) fn levels_properties(app: &mut TextureCraftApp, ui: &mut Ui, layer: &
             _ => None,
         };
         let series = histogram.as_ref().map(|histogram| display.series(histogram, &tokens)).unwrap_or_default();
-        edit = sheet.embed(|ui| levels_editor(ui, (effect_id, display), &series, &mut edited));
-        if shows_colors {
+        let (editor_edit, focused_field) = sheet.embed(|ui| levels_editor(ui, (editor_owner, display), &series, &mut edited));
+        edit = editor_edit;
+
+        let picked = if shows_colors {
             let words = LevelsDisplay::ALL.map(|view| tr(view.word()));
             let tints = LevelsDisplay::ALL.map(LevelsDisplay::tints);
             let modified = LevelsDisplay::ALL.map(|view| view.component().is_some_and(|component| levels.rgb[component] != LevelsCurve::default()));
             let chosen = LevelsDisplay::ALL.iter().position(|view| *view == display).unwrap_or_default();
-            if let Some(view) = sheet.wide_switch(&words, chosen, &tints, &modified).and_then(|index| LevelsDisplay::ALL.get(index).copied()) {
+            sheet.wide_switch(&words, chosen, &tints, &modified).and_then(|index| LevelsDisplay::ALL.get(index).copied())
+        } else {
+            None
+        };
+
+        // A failed commit restores field focus, so switch only after the field lets go
+        let next_display = picked.or(pending_display);
+        if let (Some(view), Some(field)) = (picked, focused_field) {
+            // The switch is drawn after the fields, so let the old field see focus loss on the next pass
+            sheet.ui.memory_mut(|memory| memory.surrender_focus(field));
+            sheet.ui.data_mut(|data| data.insert_temp(pending_display_id, Some((editor_owner, view))));
+            sheet.ui.ctx().request_repaint();
+        } else if let (Some(view), None) = (next_display, focused_field) {
+            sheet.ui.data_mut(|data| data.insert_temp(display_id, (project_id, view)));
+            if edit.is_none() {
                 display = view;
                 edited = curve_for(view);
-                edit = None;
-                sheet.ui.data_mut(|data| data.insert_temp(display_id, view));
             }
         }
 
         let request = request_for(display);
+
         // A tab can switch histogram stages after the current frame's chart was drawn
         let histogram = histogram.filter(|_| request == shown_request);
         let auto_range = histogram.and_then(|histogram| auto_input_range(display.auto_counts(histogram)));
         let counts_pending = histogram.is_none() && app.histograms.can_request_auto(&app.session, request);
+
+        if edit.is_some() || next_display.is_some() {
+            app.histograms.cancel_auto();
+        }
+
         let apply_auto = app.histograms.take_auto(display);
         let mut clamp = levels.clamp;
         let (reset, auto, invert) = (tr("Reset"), tr("Auto"), tr("Invert"));
-
-        // In RESET_ACTION, AUTO_ACTION, INVERT_ACTION order
         let buttons = [(reset, edited != LevelsCurve::default()), (auto, auto_range.is_some() || counts_pending), (invert, true)];
         let actions = sheet.action_row(&buttons, tr("Clamp"), &mut clamp);
         let input_changed = actions.toggled && matches!(request, HistogramRequest::CombinedLevels(..));

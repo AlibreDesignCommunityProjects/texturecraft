@@ -178,6 +178,7 @@ impl PropertySheet<'_> {
                 WidgetInfo::selected(Role::RadioButton, true, on, label)
             });
             if response.clicked() && !on {
+                response.request_focus();
                 picked = Some(index);
             }
 

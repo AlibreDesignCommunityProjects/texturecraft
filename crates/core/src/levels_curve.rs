@@ -27,12 +27,18 @@ impl LevelsCurve {
     /// Smallest gamma the remap raises by, so a zero gamma read from a file never divides by zero
     const MIN_GAMMA: f32 = 1e-3;
 
-    pub(crate) fn apply(self, x: f32, clamp: bool) -> f32 {
+    pub(crate) fn apply(self, value: f32, clamp: bool) -> f32 {
         let range = self.in_high - self.in_low;
-        let between = (x - self.in_low) / if range > 0.0 { range } else { Self::MIN_INPUT_RANGE };
+        let between = (value - self.in_low) / if range > 0.0 { range } else { Self::MIN_INPUT_RANGE };
 
-        // Past the input handles an unclamped remap carries on in a straight line (gamma only bends the part between them)
-        let between = if clamp || (0.0..=1.0).contains(&between) { between.clamp(0.0, 1.0).powf(1.0 / self.gamma.max(Self::MIN_GAMMA)) } else { between };
+        // An unclamped remap extrapolates linearly past the input handles
+        let between = if clamp || (0.0..=1.0).contains(&between) {
+            let unit_input = between.clamp(0.0, 1.0);
+            if self.gamma == 1.0 { unit_input } else { unit_input.powf(1.0 / self.gamma.max(Self::MIN_GAMMA)) }
+        } else {
+            between
+        };
+
         self.out_low + (self.out_high - self.out_low) * between
     }
 }

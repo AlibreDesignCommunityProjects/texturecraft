@@ -23,7 +23,7 @@ impl HistogramRequest {
         self.visible_owner(session.solo_view().as_ref().unwrap_or(&session.doc.project)).is_some()
     }
 
-    fn visible_owner(self, project: &Project) -> Option<(LayerId, usize, bool)> {
+    fn visible_owner(self, project: &Project) -> Option<(LayerId, usize, bool, &EffectKind)> {
         let (owner, effect) = project.effect(self.effect())?;
         let (ts, mut parent, _) = project.locate(owner)?;
         let layer = project.layers.get(&owner)?;
@@ -39,7 +39,8 @@ impl HistogramRequest {
 
             parent = project.locate(id)?.1;
         }
-        Some((owner, ts, mask.is_some()))
+
+        Some((owner, ts, mask.is_some(), &effect.kind))
     }
 
     /// A bounded overview and the identity of its inputs, only for a visible, enabled effect.
@@ -52,11 +53,10 @@ impl HistogramRequest {
     pub fn snapshot_if_changed(self, session: &Session, previous: Option<&HistogramInput>) -> Option<(HistogramInput, Option<OverviewSnapshot>)> {
         let solo = session.solo_view();
         let project = solo.as_ref().unwrap_or(&session.doc.project);
-        let (owner, ts, mask) = self.visible_owner(project)?;
+        let (owner, ts, mask, kind) = self.visible_owner(project)?;
         session.caches.get(ts)?;
 
-        let (_, effect) = project.effect(self.effect())?;
-        let (compare, levels_components) = match (self, &effect.kind) {
+        let (compare, levels_components) = match (self, kind) {
             (Self::Compare(_), EffectKind::Compare { left, right, channel, value, .. }) => {
                 (Some((*left, *right, *channel, if [*left, *right].contains(&CompareSource::Constant) { value.to_bits() } else { 0 })), None)
             }

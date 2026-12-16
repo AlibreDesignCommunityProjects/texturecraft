@@ -305,6 +305,7 @@ fn push_effect_in(
         levels_target(levels, content)?;
         validate_levels_rgb_target("effect.add", p, levels, content)?;
     }
+
     let new_effect = with_mask(s, p, "effect.add", label, |s, id| {
         first(s)?;
         let new_effect = s.doc.project.alloc_id();
@@ -884,7 +885,7 @@ fn add_generator(session: &mut Session, params: &Value) -> Result<Value> {
     push_effect(session, params, EffectKind::Generator(generator), blend)
 }
 
-fn levels_curve_from(cmd: &str, p: &Value, curve: &mut LevelsCurve, component: Option<&str>) -> Result<()> {
+fn levels_curve_from(cmd: &str, params: &Value, curve: &mut LevelsCurve, component: Option<&str>) -> Result<()> {
     let slots = [
         ("inLow", &mut curve.in_low),
         ("inHigh", &mut curve.in_high),
@@ -892,8 +893,9 @@ fn levels_curve_from(cmd: &str, p: &Value, curve: &mut LevelsCurve, component: O
         ("outLow", &mut curve.out_low),
         ("outHigh", &mut curve.out_high),
     ];
+
     if let Some(component) = component {
-        let edits = p.as_object().ok_or_else(|| bad(cmd, format!("`rgb.{component}` must be an object or null")))?;
+        let edits = params.as_object().ok_or_else(|| bad(cmd, format!("`rgb.{component}` must be an object or null")))?;
         for (key, value) in edits {
             if !slots.iter().any(|(field, _)| *field == key.as_str()) || !value.as_f64().is_some_and(|value| (value as f32).is_finite()) {
                 return Err(bad(cmd, format!("invalid Levels value `rgb.{component}.{key}`")));
@@ -902,11 +904,12 @@ fn levels_curve_from(cmd: &str, p: &Value, curve: &mut LevelsCurve, component: O
     }
 
     for (key, slot) in slots {
-        if let Some(value) = f32p(p, key) {
+        if let Some(value) = f32p(params, key) {
             let range = if key == "gamma" { LevelsCurve::GAMMA_RANGE } else { 0.0..=1.0 };
             *slot = value.clamp(*range.start(), *range.end());
         }
     }
+
     Ok(())
 }
 
@@ -1113,8 +1116,10 @@ pub(crate) fn set(session: &mut Session, params: &Value) -> Result<Value> {
         return Err(bad(CMD, "a mask effect has one value: leave out `channels`"));
     }
 
+    let current_effect = session.doc.project.effect(effect);
+
     // `anchor` picks a fill's anchor point, `anchorChannel` alone re-targets the current one
-    let anchor = match session.doc.project.effect(effect) {
+    let anchor = match current_effect {
         Some((owner, Effect { kind: EffectKind::Fill { source, .. }, .. })) => {
             let (current, channel) = match source {
                 Source::Anchor { anchor, channel, .. } => (Some(*anchor), *channel),
@@ -1129,7 +1134,7 @@ pub(crate) fn set(session: &mut Session, params: &Value) -> Result<Value> {
         _ => None,
     };
 
-    let micro = match session.doc.project.effect(effect) {
+    let micro = match current_effect {
         Some((owner, Effect { kind: EffectKind::Generator(_), .. })) => AnchoredMicroEdit::parse(session, CMD, owner, params)?,
         _ if params.get("microAnchor").is_some() || params.get("microAmount").is_some() => {
             return Err(bad(CMD, "`microAnchor` and `microAmount` edit generator effects only"));
@@ -1139,13 +1144,13 @@ pub(crate) fn set(session: &mut Session, params: &Value) -> Result<Value> {
     };
 
     // The input key identifies the generator slot to replace or restore
-    let input = match session.doc.project.effect(effect) {
+    let input = match current_effect {
         Some((owner, Effect { kind: EffectKind::Generator(_), .. })) => generator_input_param(session, owner, params)?,
         _ => None,
     };
 
     // `image` points a fill at an imported image, checked before anything is edited
-    let image = match (strp(params, "image"), session.doc.project.effect(effect)) {
+    let image = match (strp(params, "image"), current_effect) {
         (Some(name), Some((_, Effect { kind: EffectKind::Fill { .. }, .. }))) => Some(image_source(session, CMD, name)?),
         _ => None,
     };
