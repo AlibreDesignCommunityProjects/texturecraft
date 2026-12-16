@@ -529,16 +529,29 @@ mod tests {
         let Some(mut gpu) = headless() else { return };
         let mesh = Arc::new(primitives::plane(1.0, 1));
         let (baked, images) = (BakedMaps::default(), ImageStore::default());
-        let mut red = Levels { affects: Some(Channel::BaseColor), ..Levels::default() };
+        let pixels = PixelStore::default();
+        let channel = Channel::BaseColor;
+        let mut red = Levels { affects: Some(channel), ..Levels::default() };
         red.rgb[0] = LevelsCurve { gamma: 2.0, ..LevelsCurve::default() };
-        let mut combined = Levels { in_low: 0.15, out_high: 0.8, clamp: true, ..red };
+        let combined_only = Levels { in_low: 0.15, out_high: 0.8, clamp: true, affects: Some(channel), ..Levels::default() };
+        let mut combined = Levels { rgb: red.rgb, ..combined_only };
         combined.rgb[1] = LevelsCurve { in_low: 0.1, in_high: 0.6, gamma: 0.8, out_low: 0.8, out_high: 0.2 };
         combined.rgb[2] = LevelsCurve { out_low: 0.3, ..LevelsCurve::default() };
 
-        for (label, levels) in [("red alone", red), ("RGB then combined", combined)] {
-            let (project, pixels, _) = painted_layer(vec![effect(EffectKind::Levels(levels))], Vec::new());
+        // Use one tile and one shaded channel so the control and RGB cases exercise the same readback
+        let adapter = gpu.device.adapter_info();
+        for (label, levels) in [("combined only", combined_only), ("red alone", red), ("RGB then combined", combined)] {
+            let mut project = Project::new("RGB Levels parity", "builtin:plane");
+            let mut set = TextureSet::new("Plane", 0, TILE);
+            set.channels.retain(|&(present, _)| present == channel);
+            project.texture_sets.push(set);
+            let fill = Fill { sources: BTreeMap::from([(channel, Source::Uniform([0.25, 0.5, 0.75]))]), ..Default::default() };
+            let mut layer = Layer::new(project.alloc_id(), "Color", LayerKind::Fill(fill), &[channel]);
+            layer.content_effects.push(effect(EffectKind::Levels(levels)));
+            assert!(project.insert_layer(0, layer, None, false).is_ok());
             let case = OracleCase::new(&project, &pixels, &baked, &images, &mesh);
 
+            eprintln!("Levels parity on {adapter:?}: {label}");
             assert_matches_cpu(&mut gpu, &case, Tolerance::POINT, label);
         }
     }
@@ -553,11 +566,12 @@ mod tests {
         let (mut project, pixels, _) = painted_layer(vec![effect(EffectKind::Levels(levels))], Vec::new());
 
         assert!(CompositeProgram::try_compile_region(&project, &pixels, 0, None).is_ok(), "an absent target does not need CPU composition");
-        project.texture_sets[0].channels.push((channel, ChannelFormat::default_for(channel)));
+        project.texture_sets[0].channels.push((channel, ChannelFormat::Rgb16F));
 
+        // Set eligibility is checked before the GPU compiler reaches the individual effect
         assert_eq!(
             CompositeProgram::try_compile_region(&project, &pixels, 0, None).err(),
-            Some("A layer effect uses CPU compositing."),
+            Some("These texture set channels or storage formats use CPU compositing."),
             "the GPU must refuse a color curve it cannot apply"
         );
     }
