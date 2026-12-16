@@ -24,9 +24,9 @@
 mod environment_filter;
 mod paint_retry;
 mod prepared_environment;
-mod viewport_height;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod viewport_composite_tests;
+mod viewport_height;
 pub use environment_filter::EnvironmentFilter;
 use paint_retry::PaintRetry;
 pub use prepared_environment::PreparedEnvironment;
@@ -980,13 +980,7 @@ fn memory_failed(failures: &mut Vec<usize>, ts: usize, error: &str) {
 const NEUTRAL_BAND_BYTES: u32 = 256 << 10;
 
 /// A set's textures, sampler and draw-local height settings.
-fn set_bind_group(
-    device: &wgpu::Device,
-    layout: &wgpu::BindGroupLayout,
-    sampler: &wgpu::Sampler,
-    tex: &[Tex],
-    height: &wgpu::Buffer,
-) -> wgpu::BindGroup {
+fn set_bind_group(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, sampler: &wgpu::Sampler, tex: &[Tex], height: &wgpu::Buffer) -> wgpu::BindGroup {
     let mut entries: Vec<wgpu::BindGroupEntry> =
         tex.iter().enumerate().map(|(i, t)| wgpu::BindGroupEntry { binding: i as u32, resource: wgpu::BindingResource::TextureView(&t.view) }).collect();
     entries.push(wgpu::BindGroupEntry { binding: tex.len() as u32, resource: wgpu::BindingResource::Sampler(sampler) });
@@ -3855,13 +3849,7 @@ impl Renderer {
 
     /// Submit a view with height settings in texture-set order for 3D draws.
     /// A set without an entry uses the frame's shade settings.
-    pub fn submit_view_with_heights(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        frame: &Frame,
-        set_heights: &[ViewportHeight],
-    ) -> ViewDraw {
+    pub fn submit_view_with_heights(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, frame: &Frame, set_heights: &[ViewportHeight]) -> ViewDraw {
         let mut encoder = None;
         let slot = &mut encoder;
         let draw = self.prepare_frame(device, queue, frame, set_heights, move || {

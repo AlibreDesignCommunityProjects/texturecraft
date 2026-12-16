@@ -332,12 +332,7 @@ fn each_3d_material_keeps_its_own_height_shading() {
     let first_flat = draw(&frame, [ViewportHeight { in_normal: false, ..smooth }, replace]);
     let second_raised = draw(&frame, [smooth, ViewportHeight { in_normal: true, ..replace }]);
     let changed = |a: &Img, b: &Img| {
-        a.px.as_chunks::<4>()
-            .0
-            .iter()
-            .zip(b.px.as_chunks::<4>().0)
-            .map(|(a, b)| a.iter().zip(b).any(|(a, b)| a.abs_diff(*b) > 1))
-            .collect::<Vec<_>>()
+        a.px.as_chunks::<4>().0.iter().zip(b.px.as_chunks::<4>().0).map(|(a, b)| a.iter().zip(b).any(|(a, b)| a.abs_diff(*b) > 1)).collect::<Vec<_>>()
     };
     let first = changed(&mixed, &first_flat);
     let second = changed(&mixed, &second_raised);
