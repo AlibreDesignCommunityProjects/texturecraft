@@ -232,7 +232,13 @@ fn unsaved(app: &mut TextureCraftApp, ctx: &egui::Context) {
         Unsaved::Quit => app.close_after_quit_prompt(ctx),
         Unsaved::Command(id) => crate::menus::invoke(app, ctx, &id),
         Unsaved::CreateProject(opening_id) => {
-            if !crate::new_project_advanced::finish_create(app, opening_id) && discard_after_create {
+            if crate::new_project_advanced::finish_create(app, opening_id) {
+                // The project was not replaced yet: a failed load must leave the changes marked as unsaved
+                #[cfg(not(target_arch = "wasm32"))]
+                if discard_after_create && let Some(job) = &mut app.load_job {
+                    job.restore_modified_if_it_fails();
+                }
+            } else if discard_after_create {
                 app.session.modified = true;
             }
         }
@@ -836,10 +842,8 @@ fn finish_recovery_open(app: &mut TextureCraftApp, copy: &texturecraft_engine::a
 
 #[cfg(not(target_arch = "wasm32"))]
 fn open_project(app: &mut TextureCraftApp, path: &str) {
-    if app.run("file.open", json!({"path": path})).is_some() {
-        remember(app, path);
-        app.ui.mode = Mode::Painting;
-    } else {
+    // The project is read on a worker; the window remembers the path and shows Painting once it is ready
+    if !app.start_load("file.open", json!({"path": path}), crate::background_load::AfterLoad::Open { path: path.to_string() }) {
         app.recovery_failed(path);
     }
 }

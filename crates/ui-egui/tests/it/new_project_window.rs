@@ -161,6 +161,32 @@ fn create_waits_for_a_mesh_file() {
 }
 
 #[test]
+fn create_reads_the_mesh_in_the_background_and_the_form_waits_for_it() {
+    let mut h = harness();
+    let dir = TempDir::new("new-project-create-background");
+    h.state_mut().ui.new_project.file = Some(mesh_file(&dir, TILE_1002_QUAD));
+    h.run_steps(2);
+    let open_project = h.state().session.doc.project.name.clone();
+
+    h.get_by_role_and_label(Role::Button, "Create").click();
+    for _ in 0..5 {
+        if h.state().loading() {
+            break;
+        }
+        h.step();
+    }
+
+    assert!(h.state().loading(), "the mesh is read on a worker");
+    assert!(h.state().ui.windows.new_project, "the form stays open while it is read");
+    assert_eq!(h.state().session.doc.project.name, open_project, "the open project is not replaced yet");
+
+    super::project_loading::settle(&mut h);
+
+    assert!(!h.state().ui.windows.new_project, "the form closes when the project is ready");
+    assert_eq!(h.state().session.doc.project.name, "tiles");
+}
+
+#[test]
 fn settings_not_available_yet_are_disabled_with_a_hint() {
     let mut h = harness();
     let unavailable = [

@@ -351,6 +351,7 @@ fn a_drop_can_queue_images_after_opening_a_project() {
 
     h.input_mut().dropped_files = [rejected, project_path, accepted].map(dropped_path::handle).into();
     h.run_steps(3);
+    super::project_loading::settle(&mut h);
 
     assert_eq!(h.state().session.doc.project.name, "Opened");
     assert!(h.query_by_label("rejected.png").is_none());
@@ -376,6 +377,7 @@ fn dropped_images_belong_to_the_project_open_at_their_position_in_the_drop() {
     h.run_steps(1);
     h.input_mut().dropped_files = files.into();
     h.run_steps(3);
+    super::project_loading::settle(&mut h);
 
     assert_eq!(h.state().session.doc.project.name, "Replacement");
     assert!(h.query_by_label("previous.png").is_none());

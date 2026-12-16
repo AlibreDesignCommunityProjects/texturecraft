@@ -38,6 +38,7 @@ fn open_sample_menu_entry(harness: &mut Harness<'static, TextureCraftApp>) {
     let ctx = harness.ctx.clone();
     menus::invoke(harness.state_mut(), &ctx, "project.sample");
     harness.run_steps(3);
+    super::project_loading::settle(harness);
 }
 
 #[test]

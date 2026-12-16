@@ -23,6 +23,8 @@ mod autosave_name;
 mod autosave_notice;
 #[cfg(not(target_arch = "wasm32"))]
 mod autosave_recovery;
+#[cfg(not(target_arch = "wasm32"))]
+mod background_load;
 mod bake_job;
 pub mod bake_mode;
 mod bake_preset;
@@ -502,6 +504,9 @@ pub struct TextureCraftApp {
     /// A manual save running on the desktop archive writer.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) save_job: Option<manual_save::SaveJob>,
+    /// A project being opened or created on a worker; the open project stays as it is until it is ready.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) load_job: Option<background_load::LoadJob>,
     /// The unsaved-changes dialog's Save is waiting for a path or a save result.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) saving_for_prompt: bool,
@@ -696,6 +701,8 @@ impl TextureCraftApp {
             #[cfg(not(target_arch = "wasm32"))]
             save_job: None,
             #[cfg(not(target_arch = "wasm32"))]
+            load_job: None,
+            #[cfg(not(target_arch = "wasm32"))]
             saving_for_prompt: false,
             #[cfg(not(target_arch = "wasm32"))]
             quit_after_stroke: None,
@@ -764,6 +771,26 @@ impl TextureCraftApp {
 
     /// Run an engine command, reporting errors as toasts. Returns the result on success.
     pub fn run(&mut self, id: &str, params: Value) -> Option<Value> {
+        self.run_with(id, params, None)
+    }
+
+    /// [`Self::run`] for `file.open` and `file.new` with the session a background load built:
+    /// it takes the place of the one the command would read and build itself.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn run_loaded(&mut self, id: &str, params: Value, loaded: texturecraft_engine::Session) -> Option<Value> {
+        self.run_with(id, params, Some(loaded))
+    }
+
+    fn run_with(&mut self, id: &str, params: Value, loaded: Option<texturecraft_engine::Session>) -> Option<Value> {
+        // The web build has no background loads
+        #[cfg(target_arch = "wasm32")]
+        debug_assert!(loaded.is_none());
+        #[cfg(not(target_arch = "wasm32"))]
+        if loaded.is_none() && self.load_job.is_some() {
+            self.toast(i18n::tr("A project is loading"), true);
+            return None;
+        }
+
         self.ui.prefs.apply_resource_limits();
         #[cfg(not(target_arch = "wasm32"))]
         if id == "material.load"
@@ -786,7 +813,14 @@ impl TextureCraftApp {
             self.session.camera = destination;
         }
 
-        match texturecraft_engine::execute(&mut self.session, id, &params) {
+        #[cfg(not(target_arch = "wasm32"))]
+        let executed = match loaded {
+            Some(next) => Ok(texturecraft_engine::file_cmds::adopt_loaded(&mut self.session, next)),
+            None => texturecraft_engine::execute(&mut self.session, id, &params),
+        };
+        #[cfg(target_arch = "wasm32")]
+        let executed = texturecraft_engine::execute(&mut self.session, id, &params);
+        match executed {
             Ok(value) => {
                 if matches!(id, "brush.preset.store" | "brush.preset.rename" | "brush.preset.delete") {
                     self.thumbs.forget_saved_files();
@@ -1667,6 +1701,8 @@ impl eframe::App for TextureCraftApp {
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.poll_save(ctx);
+            self.poll_load(ctx);
+            self.block_input_while_loading(ctx);
             self.autosave(ctx, now);
             autosave_notice::poll(self);
         }

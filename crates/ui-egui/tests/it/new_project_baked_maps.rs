@@ -34,6 +34,7 @@ fn harness_for(dir: &Path) -> Harness<'static, TextureCraftApp> {
 fn create(h: &mut Harness<'_, TextureCraftApp>) {
     h.get_by_label("Create").click();
     h.run_steps(3);
+    super::project_loading::settle(h);
 }
 
 /// 4×4 PNGs named `files` in a fresh folder, as their full paths; green 0.2 shows which way a normal map was read

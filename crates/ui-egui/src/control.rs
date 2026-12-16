@@ -360,6 +360,11 @@ pub fn handle(app: &mut TextureCraftApp, ctx: &egui::Context, method: &str, para
                 return err("A manual project save is already running");
             }
 
+            #[cfg(not(target_arch = "wasm32"))]
+            if app.loading() {
+                return err("A project is loading; try again when it is open");
+            }
+
             let command_params = params.get("params").unwrap_or(&Value::Null);
             let before = app.session.camera;
             match texturecraft_engine::execute(&mut app.session, id, command_params) {

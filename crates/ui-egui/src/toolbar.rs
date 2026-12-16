@@ -612,6 +612,21 @@ pub fn status_bar(app: &mut TextureCraftApp, ui: &mut egui::Ui) {
                     );
                     ui.separator();
                 }
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(job) = &app.load_job {
+                    // How far a file read has got is not known, so the bar only shows that it is working
+                    ui.add(
+                        egui::ProgressBar::new(0.0)
+                            .animate(true)
+                            .desired_width(PROGRESS_WIDTH_PT)
+                            .desired_height(PROGRESS_HEIGHT_PT)
+                            .text(RichText::new(job.label()).size(PROGRESS_TEXT_SIZE_PT)),
+                    );
+                    if ui.small_button(tr("Cancel")).clicked() {
+                        app.cancel_load();
+                    }
+                    ui.separator();
+                }
                 if let Some(progress) = app.bake_progress() {
                     ui.add(
                         egui::ProgressBar::new(progress)

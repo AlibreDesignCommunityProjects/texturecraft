@@ -162,6 +162,12 @@ pub fn enabled(app: &TextureCraftApp, id: &str) -> bool {
         return false;
     }
 
+    // The open project waits for the one being read
+    #[cfg(not(target_arch = "wasm32"))]
+    if app.loading() {
+        return false;
+    }
+
     if UNAVAILABLE.contains(&id) {
         return false;
     }
