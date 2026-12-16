@@ -262,6 +262,66 @@ fn frame_shortcut_preserves_the_other_view_and_the_menu_frames_both() {
 }
 
 #[test]
+fn frame_click_uses_each_pressed_canvas_even_after_editing() {
+    use texturecraft_ui_egui::viewport::{view_2d_id, view_3d_id};
+
+    let (mut h, _) = app();
+    h.state_mut().ui.layout = ViewLayout::Split;
+    h.state_mut().ui.keymap.insert("viewport.frame".into(), "Shift+LMB".into());
+    h.run_steps(4);
+    let uv = h.ctx.read_response(view_2d_id()).unwrap().rect.center();
+    let model = h.ctx.read_response(view_3d_id()).unwrap().rect.center();
+    let click = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::SHIFT };
+
+    h.state_mut().session.camera.distance = 42.0;
+    h.state_mut().ui.uv_zoom = 7.0;
+    h.input_mut().events.extend([click(model, true), click(model, false), Event::PointerMoved(uv)]);
+    h.run_steps(3);
+    assert_ne!(h.state().session.camera.distance, 42.0);
+    assert_eq!(h.state().ui.uv_zoom, 7.0);
+
+    let layer = h.state().session.selected_layer().unwrap();
+    h.state_mut().ui.rename = Some((layer.0, "Renamed".into()));
+    h.run_steps(3);
+    assert!(h.state().ui.rename.is_some());
+    h.state_mut().session.camera.distance = 42.0;
+
+    h.input_mut().events.extend([click(uv, true), click(uv, false), Event::PointerMoved(model)]);
+    h.run_steps(4);
+    assert!(h.state().ui.rename.is_none());
+    assert_eq!(h.state().session.camera.distance, 42.0);
+    assert_eq!(h.state().ui.uv_zoom, 1.0);
+
+    h.state_mut().ui.uv_zoom = 7.0;
+    h.input_mut().events.extend([click(uv, true), click(uv, false), click(model, true), click(model, false)]);
+    h.run_steps(3);
+    assert_ne!(h.state().session.camera.distance, 42.0);
+    assert_eq!(h.state().ui.uv_zoom, 1.0);
+}
+
+#[test]
+fn frame_after_switching_modes_ignores_the_previous_uv_canvas() {
+    use texturecraft_ui_egui::state::Mode;
+
+    let (mut h, _) = app();
+    let uv = h.ctx.read_response(texturecraft_ui_egui::viewport::view_2d_id()).unwrap().rect.center();
+    h.hover_at(uv);
+    h.run_steps(2);
+    h.state_mut().session.camera.distance = 42.0;
+    h.state_mut().ui.uv_zoom = 7.0;
+
+    let key = |key, pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+    h.input_mut().events.extend([key(Key::F10, true), key(Key::F10, false), key(Key::F, true), key(Key::F, false)]);
+    h.run_steps(3);
+    assert_eq!(h.state().ui.mode, Mode::Rendering);
+    assert_ne!(h.state().session.camera.distance, 42.0);
+
+    press(&mut h, Key::F9);
+    assert_eq!(h.state().ui.mode, Mode::Painting);
+    assert_eq!(h.state().ui.uv_zoom, 7.0);
+}
+
+#[test]
 fn f_resets_pan_zoom_and_rotation() {
     let (mut harness, _) = app();
     {
