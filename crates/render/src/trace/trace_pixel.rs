@@ -17,11 +17,7 @@ impl TracePixel {
 
     pub(super) fn shade(self, display: &TraceDisplay, backdrop: Vec3, glow: Vec3) -> Vec3 {
         let studio = backdrop + tonemap(glow, display);
-        let background = if self.coverage < 1.0 {
-            studio.lerp(tonemap(self.environment + glow, display), display.env_opacity.clamp(0.0, 1.0))
-        } else {
-            studio
-        };
+        let background = if self.coverage < 1.0 { studio.lerp(tonemap(self.environment + glow, display), display.env_opacity.clamp(0.0, 1.0)) } else { studio };
         background.lerp(tonemap(self.scene + glow, display), self.coverage)
     }
 }
