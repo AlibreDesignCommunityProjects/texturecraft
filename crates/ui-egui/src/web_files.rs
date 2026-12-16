@@ -253,20 +253,21 @@ pub(crate) fn dropped_files(app: &mut TextureCraftApp, ctx: &egui::Context, file
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn dropped_paths(app: &mut TextureCraftApp, paths: impl IntoIterator<Item = std::path::PathBuf>) {
+pub(crate) fn dropped_paths(app: &mut TextureCraftApp, paths: impl IntoIterator<Item = std::path::PathBuf>) {
     let queue_before_drop = app.ui.windows.import_resources.as_ref().map(|window| (window.opening_id, window.rows.len()));
 
     let mut rejection_announced = false;
     let mut images = Vec::new();
+    let mut paths = paths.into_iter();
 
-    for path in paths {
+    while let Some(path) = paths.next() {
         if is_image_path(&path) {
             images.push(path);
             continue;
         }
 
         // A project file can replace the project that owns the queued images
-        queue_images(app, std::mem::take(&mut images), &mut rejection_announced);
+        crate::import_resources::queue_dropped_images(app, std::mem::take(&mut images), &mut rejection_announced);
 
         let display_path = path.display().to_string();
         let extension = path.extension().and_then(|extension| extension.to_str()).unwrap_or("");
@@ -275,23 +276,19 @@ fn dropped_paths(app: &mut TextureCraftApp, paths: impl IntoIterator<Item = std:
         } else {
             crate::windows::open_path(app, &display_path);
         }
+
+        // The project is read on a worker; everything dropped after it belongs to the project that opens
+        if let Some(job) = &mut app.load_job {
+            job.handle_after_open(paths.by_ref());
+            break;
+        }
     }
 
-    queue_images(app, images, &mut rejection_announced);
+    crate::import_resources::queue_dropped_images(app, images, &mut rejection_announced);
 
-    // Images that wait for the project being opened are announced when they are queued
+    // What waits for the project being opened is announced when it is queued
     if !app.loading() {
         crate::import_resources::announce_drop_additions(app, queue_before_drop);
-    }
-}
-
-/// Queue dropped images in the open project, or after the project this drop is opening: they belong
-/// to it, as they did when opening was instant.
-#[cfg(not(target_arch = "wasm32"))]
-fn queue_images(app: &mut TextureCraftApp, images: Vec<std::path::PathBuf>, rejection_announced: &mut bool) {
-    match &mut app.load_job {
-        Some(job) if !images.is_empty() => job.queue_when_open(images),
-        _ => crate::import_resources::queue_dropped_images(app, images, rejection_announced),
     }
 }
 

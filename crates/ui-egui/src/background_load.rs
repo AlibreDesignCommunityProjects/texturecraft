@@ -16,7 +16,7 @@ use texturecraft_engine::Session;
 use crate::{
     TextureCraftApp,
     i18n::{tr, trf},
-    state::Mode,
+    state::{Mode, NewProject},
 };
 
 /// How often a running load is looked at while nothing else repaints the window
@@ -26,8 +26,9 @@ const LOAD_POLL_INTERVAL: Duration = Duration::from_millis(80);
 pub(crate) enum AfterLoad {
     /// Remember the path in the recent projects and show the Painting mode.
     Open { path: String },
-    /// Close the New Project window, remember its template and apply what it chose.
-    Create,
+    /// The New Project form as it was when Create was pressed: close it, remember its template and
+    /// apply what it chose. The form is hidden while the mesh loads and comes back if it does not.
+    Create(Box<NewProject>),
 }
 
 /// A project being read on a worker.
@@ -37,10 +38,13 @@ pub(crate) struct LoadJob {
     file_name: String,
     output: mpsc::Receiver<texturecraft_engine::Result<Session>>,
     after: AfterLoad,
-    /// A failed load puts the unsaved-changes mark back when "Don't save" had cleared it.
+    /// The project that was open when the load started; a different one open at the end means
+    /// something else replaced it, and the result is not adopted.
+    project_id: u64,
+    /// A failed or canceled load puts the unsaved-changes mark back when "Don't save" had cleared it.
     restore_modified: bool,
-    /// Images dropped after the project file in the same drop, for the import queue of the new project.
-    images: Vec<std::path::PathBuf>,
+    /// What was dropped after the project file in the same drop, handled once the project is open.
+    rest_of_drop: Vec<std::path::PathBuf>,
 }
 
 impl LoadJob {
@@ -50,14 +54,14 @@ impl LoadJob {
         trf(template, &[("name", &self.file_name)])
     }
 
-    /// Queue `images` for import once this project is open.
-    pub(crate) fn queue_when_open(&mut self, images: Vec<std::path::PathBuf>) {
-        self.images.extend(images);
-    }
-
-    /// Mark that a failed load must leave the project marked as having unsaved changes.
+    /// Mark that a failed or canceled load must leave the project marked as having unsaved changes.
     pub(crate) fn restore_modified_if_it_fails(&mut self) {
         self.restore_modified = true;
+    }
+
+    /// Handle `paths`, dropped after the project this load opens, once it is open.
+    pub(crate) fn handle_after_open(&mut self, paths: impl IntoIterator<Item = std::path::PathBuf>) {
+        self.rest_of_drop.extend(paths);
     }
 }
 
@@ -68,6 +72,15 @@ impl TextureCraftApp {
         if self.load_job.is_some() {
             self.toast(tr("A project is already loading"), true);
             return false;
+        }
+
+        // A canceled read still holds its memory until the worker is done: one at a time
+        if let Some(stopping) = &self.stopping_load {
+            if matches!(stopping.try_recv(), Err(mpsc::TryRecvError::Empty)) {
+                self.toast(tr("The canceled load is still stopping"), true);
+                return false;
+            }
+            self.stopping_load = None;
         }
 
         self.ui.prefs.apply_resource_limits();
@@ -81,14 +94,32 @@ impl TextureCraftApp {
 
         let file_name = task.file_name();
         let output = crate::spawn_worker("texturecraft-load", move || task.run());
-        self.load_job = Some(LoadJob { cmd, params, file_name, output, after, restore_modified: false, images: Vec::new() });
+        let project_id = self.session.project_id;
+        self.load_job = Some(LoadJob { cmd, params, file_name, output, after, project_id, restore_modified: false, rest_of_drop: Vec::new() });
+
+        // The form comes back if the mesh does not load; meanwhile the status bar's Cancel is reachable
+        if matches!(self.load_job.as_ref().map(|job| &job.after), Some(AfterLoad::Create(_))) {
+            self.ui.windows.new_project = false;
+        }
         true
     }
 
-    /// Give up on the running load. The worker finishes reading the file, and its result is dropped.
+    /// Give up on the running load. The open project, its undo history and its unsaved changes
+    /// stay as they were. The worker finishes reading the file and its result is dropped.
     pub(crate) fn cancel_load(&mut self) {
-        if let Some(job) = self.load_job.take() {
-            self.toast(trf("Canceled loading {name}", &[("name", &job.file_name)]), false);
+        let Some(job) = self.load_job.take() else { return };
+        self.toast(trf("Canceled loading {name}", &[("name", &job.file_name)]), false);
+        self.undo_load_start(job.restore_modified, &job.after);
+        self.stopping_load = Some(job.output);
+    }
+
+    /// Put back what starting a load changed: the unsaved mark and the New Project form.
+    fn undo_load_start(&mut self, restore_modified: bool, after: &AfterLoad) {
+        if restore_modified {
+            self.session.modified = true;
+        }
+        if matches!(after, AfterLoad::Create(_)) {
+            self.ui.windows.new_project = true;
         }
     }
 
@@ -105,32 +136,41 @@ impl TextureCraftApp {
         };
 
         let Some(job) = self.load_job.take() else { return };
+        let result = match result {
+            Ok(_) if job.project_id != self.session.project_id => {
+                Err(tr("The open project changed while loading, so the loaded project was not opened").into())
+            }
+            other => other,
+        };
         match result {
             Ok(next) => {
                 if self.run_loaded(job.cmd, job.params, next).is_some() {
-                    if !job.images.is_empty() {
-                        crate::import_resources::queue_dropped_images(self, job.images, &mut false);
-                        crate::import_resources::announce_drop_additions(self, None);
-                    }
                     match job.after {
                         AfterLoad::Open { path } => {
                             crate::windows::remember(self, &path);
                             self.ui.mode = Mode::Painting;
                         }
-                        AfterLoad::Create => crate::new_project_advanced::complete_create(self),
+                        AfterLoad::Create(form) => {
+                            // What the form chose when Create was pressed, whatever happened to it since
+                            self.ui.new_project = *form;
+                            crate::new_project_advanced::complete_create(self);
+                        }
                     }
                 }
             }
             Err(error) => {
-                if job.restore_modified {
-                    self.session.modified = true;
-                }
+                self.undo_load_start(job.restore_modified, &job.after);
                 self.session.log.warn("Project", error.clone());
                 self.toast(error, true);
                 if let AfterLoad::Open { path } = &job.after {
                     self.recovery_failed(path);
                 }
             }
+        }
+
+        // The rest of the drop goes on in order, into whichever project is open now
+        if !job.rest_of_drop.is_empty() {
+            crate::web_files::dropped_paths(self, job.rest_of_drop);
         }
         self.announce_latest_toast();
     }
@@ -185,7 +225,9 @@ mod tests {
     fn start_held_load(h: &mut Harness<'_, TextureCraftApp>, cmd: &'static str, after: AfterLoad) -> mpsc::Sender<texturecraft_engine::Result<Session>> {
         let (sender, output) = mpsc::channel();
         let file_name = "wall.obj".to_string();
-        h.state_mut().load_job = Some(LoadJob { cmd, params: json!({}), file_name, output, after, restore_modified: false, images: Vec::new() });
+        let project_id = h.state().session.project_id;
+        h.state_mut().load_job =
+            Some(LoadJob { cmd, params: json!({}), file_name, output, after, project_id, restore_modified: false, rest_of_drop: Vec::new() });
         h.run_steps(3);
         sender
     }
@@ -221,7 +263,8 @@ mod tests {
         h.get_by_label("Cancel").click();
         h.run_steps(3);
         assert!(h.state().load_job.is_none());
-        assert!(sender.send(Ok(new_wall())).is_err(), "nobody is waiting for the result any more");
+        // The worker's answer arrives later and is never adopted
+        let _ = sender.send(Ok(new_wall()));
         h.run_steps(3);
 
         let session = &h.state().session;
@@ -277,7 +320,7 @@ mod tests {
     fn a_failed_create_after_discarding_changes_keeps_the_unsaved_mark() {
         let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut h = harness();
-        let sender = start_held_load(&mut h, "file.new", AfterLoad::Create);
+        let sender = start_held_load(&mut h, "file.new", AfterLoad::Create(Box::default()));
         h.state_mut().load_job.as_mut().unwrap().restore_modified_if_it_fails();
         h.state_mut().session.modified = false;
 
@@ -285,5 +328,71 @@ mod tests {
         h.run_steps(3);
 
         assert!(h.state().session.modified);
+    }
+
+    fn bad_mesh() -> texturecraft_engine::EngineError {
+        texturecraft_engine::EngineError::BadParams { cmd: "file.new".into(), msg: "cannot read wall.obj".into() }
+    }
+
+    #[test]
+    fn creating_hides_the_form_and_a_failure_brings_it_back() {
+        let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut h = harness();
+        h.state_mut().ui.windows.new_project = true;
+        let sender = start_held_load(&mut h, "file.new", AfterLoad::Create(Box::default()));
+        h.state_mut().ui.windows.new_project = false;
+
+        sender.send(Err(bad_mesh())).unwrap();
+        h.run_steps(3);
+
+        assert!(h.state().ui.windows.new_project, "the form is back with what was chosen");
+    }
+
+    #[test]
+    fn canceling_a_creation_brings_the_form_back_and_restores_the_unsaved_mark() {
+        let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut h = harness();
+        let _held = start_held_load(&mut h, "file.new", AfterLoad::Create(Box::default()));
+        h.state_mut().load_job.as_mut().unwrap().restore_modified_if_it_fails();
+        h.state_mut().session.modified = false;
+
+        h.get_by_label("Cancel").click();
+        h.run_steps(3);
+
+        assert!(h.state().ui.windows.new_project);
+        assert!(h.state().session.modified, "\"Don't save\" does not stand once the new project is not made");
+    }
+
+    #[test]
+    fn a_canceled_load_that_is_still_running_blocks_another_one() {
+        let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut h = harness();
+        let (sender, output) = mpsc::channel();
+        h.state_mut().stopping_load = Some(output);
+
+        assert!(!h.state_mut().start_load("file.open", json!({"path": "other.tcraft"}), open_after()), "the canceled worker still holds its memory");
+        assert!(h.state().load_job.is_none());
+
+        drop(sender);
+        let missing = std::env::temp_dir().join("tc-no-such-project.tcraft").display().to_string();
+        assert!(h.state_mut().start_load("file.open", json!({"path": missing}), open_after()), "once the worker is gone a load can start");
+    }
+
+    #[test]
+    fn a_project_replaced_while_loading_is_not_replaced_again() {
+        let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut h = harness();
+        let sender = start_held_load(&mut h, "file.open", open_after());
+        let replaced = new_wall();
+        let replacement_id = replaced.project_id;
+        h.state_mut().session.switch_to(replaced);
+
+        sender.send(Ok(Session::from_mesh_bytes("quad.obj", QUAD.as_bytes(), 128, "Late").unwrap())).unwrap();
+        h.run_steps(3);
+
+        let app = h.state();
+        assert_eq!(app.session.doc.project.name, "Wall", "the project that replaced it stays");
+        assert_eq!(app.session.project_id, replacement_id);
+        assert!(app.toasts.last().is_some_and(|toast| toast.error));
     }
 }

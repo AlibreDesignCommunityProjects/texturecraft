@@ -161,7 +161,7 @@ fn create_waits_for_a_mesh_file() {
 }
 
 #[test]
-fn create_reads_the_mesh_in_the_background_and_the_form_waits_for_it() {
+fn create_reads_the_mesh_in_the_background_and_the_form_is_hidden_meanwhile() {
     let mut h = harness();
     let dir = TempDir::new("new-project-create-background");
     h.state_mut().ui.new_project.file = Some(mesh_file(&dir, TILE_1002_QUAD));
@@ -177,7 +177,7 @@ fn create_reads_the_mesh_in_the_background_and_the_form_waits_for_it() {
     }
 
     assert!(h.state().loading(), "the mesh is read on a worker");
-    assert!(h.state().ui.windows.new_project, "the form stays open while it is read");
+    assert!(!h.state().ui.windows.new_project, "the form is hidden while it is read, so the status bar's Cancel is reachable");
     assert_eq!(h.state().session.doc.project.name, open_project, "the open project is not replaced yet");
 
     super::project_loading::settle(&mut h);

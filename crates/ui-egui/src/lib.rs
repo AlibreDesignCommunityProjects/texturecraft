@@ -507,6 +507,9 @@ pub struct TextureCraftApp {
     /// A project being opened or created on a worker; the open project stays as it is until it is ready.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) load_job: Option<background_load::LoadJob>,
+    /// The worker of a canceled load, until it has finished and let go of its memory.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) stopping_load: Option<std::sync::mpsc::Receiver<texturecraft_engine::Result<Session>>>,
     /// The unsaved-changes dialog's Save is waiting for a path or a save result.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) saving_for_prompt: bool,
@@ -702,6 +705,8 @@ impl TextureCraftApp {
             save_job: None,
             #[cfg(not(target_arch = "wasm32"))]
             load_job: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            stopping_load: None,
             #[cfg(not(target_arch = "wasm32"))]
             saving_for_prompt: false,
             #[cfg(not(target_arch = "wasm32"))]

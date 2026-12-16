@@ -361,6 +361,30 @@ fn a_drop_can_queue_images_after_opening_a_project() {
 }
 
 #[test]
+fn a_drop_of_two_projects_and_an_image_opens_both_in_order_and_queues_the_image_in_the_last() {
+    let dir = TempDir::new("import-resources-drop-two-projects");
+    let image = png(&dir, "last.png");
+    let mut paths = Vec::new();
+    for name in ["First", "Second"] {
+        let path = dir.join(format!("{name}.tcraft"));
+        let project = Session::new_project(name, texturecraft_engine::geom::primitives::cube(1.0), "builtin:cube", None, 128).unwrap();
+        std::fs::write(&path, project.to_project_bytes().unwrap()).unwrap();
+        paths.push(path);
+    }
+    let mut h = app();
+    h.state_mut().session.modified = false;
+
+    h.hover_at(egui::pos2(800.0, 480.0));
+    h.run_steps(1);
+    h.input_mut().dropped_files = [paths[0].clone(), paths[1].clone(), image].map(dropped_path::handle).into();
+    h.run_steps(3);
+    super::project_loading::settle(&mut h);
+
+    assert_eq!(h.state().session.doc.project.name, "Second", "the second project opens after the first, as it did when opening was instant");
+    assert!(h.query_by_label("last.png").is_some(), "the image waits for the project that opens last");
+}
+
+#[test]
 fn dropped_images_belong_to_the_project_open_at_their_position_in_the_drop() {
     let dir = TempDir::new("import-resources-drop-project-switch");
     let first = png(&dir, "previous.png");
