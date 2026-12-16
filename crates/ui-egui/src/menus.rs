@@ -714,13 +714,14 @@ fn run_local_shortcut(app: &mut TextureCraftApp, ctx: &egui::Context, id: &str, 
         None => ctx.read_response(id).is_some_and(|view| view.enabled() && view.contains_pointer()),
     };
     let target_uv = targets(crate::viewport::view_2d_id());
-    if uv_visible && target_uv {
+    let target_model = targets(crate::viewport::view_3d_id());
+    if uv_visible && (target_uv || (target_model && app.ui.layout == ViewLayout::Only2D)) {
         if enabled(app, id) {
             app.uv_view_reset = true;
         }
     } else {
-        // The command frames the camera and also requests a UV reset. Keep only earlier UV requests over 3D
-        let camera_only = target_uv || targets(crate::viewport::view_3d_id());
+        // Preserve earlier UV requests over 3D. A shortcut outside the canvases still frames both
+        let camera_only = target_uv || target_model;
         let pending = app.uv_view_reset;
         invoke(app, ctx, id);
         if camera_only {

@@ -299,6 +299,34 @@ fn frame_click_uses_each_pressed_canvas_even_after_editing() {
     assert_eq!(h.state().ui.uv_zoom, 1.0);
 }
 
+fn switch_then_frame(h: &mut Harness<'_, TextureCraftApp>, switch: Key) {
+    let key = |key, pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+    h.input_mut().events.extend([key(switch, true), key(switch, false), key(Key::F, true), key(Key::F, false)]);
+    h.run_steps(3);
+}
+
+#[test]
+fn frame_after_switching_layouts_uses_the_remaining_canvas() {
+    use texturecraft_ui_egui::viewport::{view_2d_id, view_3d_id};
+
+    let (mut h, _) = app();
+    for (switch, hovered, expected) in [(Key::F2, view_2d_id(), ViewLayout::Only3D), (Key::F3, view_3d_id(), ViewLayout::Only2D)] {
+        h.state_mut().ui.layout = ViewLayout::Split;
+        h.run_steps(4);
+        let point = h.ctx.read_response(hovered).unwrap().rect.center();
+        h.hover_at(point);
+        h.run_steps(2);
+        h.state_mut().session.camera.distance = 42.0;
+        h.state_mut().ui.uv_zoom = 7.0;
+
+        switch_then_frame(&mut h, switch);
+        assert_eq!(h.state().ui.layout, expected);
+        press(&mut h, Key::F1);
+        assert_eq!(h.state().session.camera.distance != 42.0, expected == ViewLayout::Only3D);
+        assert_eq!(h.state().ui.uv_zoom != 7.0, expected == ViewLayout::Only2D);
+    }
+}
+
 #[test]
 fn frame_after_switching_modes_ignores_the_previous_uv_canvas() {
     use texturecraft_ui_egui::state::Mode;
@@ -310,9 +338,7 @@ fn frame_after_switching_modes_ignores_the_previous_uv_canvas() {
     h.state_mut().session.camera.distance = 42.0;
     h.state_mut().ui.uv_zoom = 7.0;
 
-    let key = |key, pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
-    h.input_mut().events.extend([key(Key::F10, true), key(Key::F10, false), key(Key::F, true), key(Key::F, false)]);
-    h.run_steps(3);
+    switch_then_frame(&mut h, Key::F10);
     assert_eq!(h.state().ui.mode, Mode::Rendering);
     assert_ne!(h.state().session.camera.distance, 42.0);
 
