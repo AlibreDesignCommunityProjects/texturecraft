@@ -27,10 +27,12 @@ mod prepared_environment;
 mod uv_pipelines;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod viewport_composite_tests;
+mod viewport_height;
 pub use environment_filter::EnvironmentFilter;
 use paint_retry::PaintRetry;
 pub use prepared_environment::PreparedEnvironment;
 use uv_pipelines::UvPipelines;
+pub use viewport_height::ViewportHeight;
 
 use crate::cached_pipelines::CachedPipelines as _;
 use std::collections::{BTreeMap, HashMap};
@@ -501,6 +503,8 @@ struct SetGpu {
     /// until its sets are painted.
     tex: Vec<Tex>,
     bind_group: wgpu::BindGroup,
+    height: ViewportHeight,
+    height_uniform: wgpu::Buffer,
     mips_dirty: Vec<MipsDirty>,
     /// Textures whose full-size allocation failed (out of GPU memory): they keep their
     /// placeholder until the set is re-created, instead of retrying on every tile.
@@ -584,7 +588,7 @@ fn install_display_seed(set: &mut SetGpu, textures: Vec<Tex>, device: &wgpu::Dev
         set.pending[i] = None;
         set.failed[i] = false;
     }
-    set.bind_group = set_bind_group(device, layout, sampler, &set.tex);
+    set.bind_group = set_bind_group(device, layout, sampler, &set.tex, &set.height_uniform);
 }
 
 /// Swap `tex` in for slot `slot` of `set` (bound at once; its mips are rebuilt).
@@ -592,7 +596,7 @@ fn install(set: &mut SetGpu, slot: usize, tex: Tex, device: &wgpu::Device, layou
     if let Some(s) = set.tex.get_mut(slot) {
         *s = tex;
     }
-    set.bind_group = set_bind_group(device, layout, sampler, &set.tex);
+    set.bind_group = set_bind_group(device, layout, sampler, &set.tex, &set.height_uniform);
     if let Some(d) = set.mips_dirty.get_mut(slot) {
         *d = MipsDirty::All;
     }
@@ -700,8 +704,10 @@ struct ViewTargets {
     accum: wgpu::TextureView,
     /// Reads `hdr` for the accumulation blend.
     accum_bg: wgpu::BindGroup,
-    /// What `accum` holds: the frame and content revision, and the sample count.
+    /// The accumulated frame and content revision.
     history: Option<(Frame, u64)>,
+    /// The per-set overrides used by the accumulated frame.
+    set_heights: Vec<ViewportHeight>,
     samples: u32,
     /// The display image (RGBA8, sRGB-encoded): post pass output, blit and read-back source.
     resolve: wgpu::Texture,
@@ -975,11 +981,12 @@ fn memory_failed(failures: &mut Vec<usize>, ts: usize, error: &str) {
 /// Host staging per large neutral fill, independent of the atlas height.
 const NEUTRAL_BAND_BYTES: u32 = 256 << 10;
 
-/// The bind group of a set's textures (`set_bgl`): textures, then the sampler.
-fn set_bind_group(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, sampler: &wgpu::Sampler, tex: &[Tex]) -> wgpu::BindGroup {
+/// A set's textures, sampler and draw-local height settings.
+fn set_bind_group(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, sampler: &wgpu::Sampler, tex: &[Tex], height: &wgpu::Buffer) -> wgpu::BindGroup {
     let mut entries: Vec<wgpu::BindGroupEntry> =
         tex.iter().enumerate().map(|(i, t)| wgpu::BindGroupEntry { binding: i as u32, resource: wgpu::BindingResource::TextureView(&t.view) }).collect();
     entries.push(wgpu::BindGroupEntry { binding: tex.len() as u32, resource: wgpu::BindingResource::Sampler(sampler) });
+    entries.push(wgpu::BindGroupEntry { binding: tex.len() as u32 + 1, resource: height.as_entire_binding() });
     device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("tc_set"), layout, entries: &entries })
 }
 
@@ -1214,11 +1221,22 @@ impl Renderer {
         let shader = |label: &str, source: &str| {
             device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl(source.into()) })
         };
-        let module =
-            shader("tc_mesh", concat!(include_str!("shaders/displace.wgsl"), include_str!("shaders/mesh.wgsl"), "\n", include_str!("shaders/bake_view.wgsl")));
+        let module = shader(
+            "tc_mesh",
+            concat!(
+                include_str!("shaders/displace.wgsl"),
+                include_str!("shaders/viewport_height.wgsl"),
+                include_str!("shaders/mesh.wgsl"),
+                "\n",
+                include_str!("shaders/bake_view.wgsl")
+            ),
+        );
         let util_module = shader("tc_util", include_str!("shaders/util.wgsl"));
         let post_module = shader("tc_post", concat!(include_str!("shaders/util.wgsl"), include_str!("shaders/post.wgsl"), include_str!("shaders/fx.wgsl")));
-        let shadow_module = shader("tc_shadow", concat!(include_str!("shaders/displace.wgsl"), include_str!("shaders/shadow.wgsl")));
+        let shadow_module = shader(
+            "tc_shadow",
+            concat!(include_str!("shaders/displace.wgsl"), include_str!("shaders/viewport_height.wgsl"), include_str!("shaders/shadow.wgsl")),
+        );
 
         let bind_group_layout = |label: &str, entries: &[wgpu::BindGroupLayoutEntry]| {
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some(label), entries })
@@ -1241,7 +1259,7 @@ impl Renderer {
             ],
         );
 
-        // The display textures, the aux texture, the sampler
+        // The display textures, aux texture, sampler and per-set height uniform
         let textures = DisplayKind::ALL.len() as u32 + 1;
 
         // Displacement reads the height (and the sampler) in the vertex shader
@@ -1255,6 +1273,7 @@ impl Renderer {
                 }
                 entry
             })
+            .chain(std::iter::once(uniform_entry(textures + 1)))
             .collect();
         let set_bind_group_layout = bind_group_layout("tc_set", &set_entries);
         let refraction_bind_group_layout = bind_group_layout("tc_refr", &[tex_entry(0)]);
@@ -1857,7 +1876,9 @@ impl Renderer {
                 tex[..DisplayKind::ALL.len()].clone_from_slice(&maps);
                 retained = true;
             }
-            let bind_group = set_bind_group(device, &self.set_bgl, &self.sampler, &tex);
+            let height = ViewportHeight::from_shade(&Shade::default());
+            let height_uniform = height.uniform(device);
+            let bind_group = set_bind_group(device, &self.set_bgl, &self.sampler, &tex, &height_uniform);
             let n = tex.len();
             let gpu = SetGpu {
                 size,
@@ -1865,6 +1886,8 @@ impl Renderer {
                 shift,
                 tex,
                 bind_group,
+                height,
+                height_uniform,
                 mips_dirty: if retained { vec![MipsDirty::Clean; n] } else { vec![MipsDirty::All; n] },
                 failed: vec![false; n],
                 pending: (0..n).map(|_| None).collect(),
@@ -2460,7 +2483,7 @@ impl Renderer {
                 set.failed[i] = false;
                 set.mips_dirty[i] = MipsDirty::Clean;
             }
-            set.bind_group = set_bind_group(device, &self.set_bgl, &self.sampler, &set.tex);
+            set.bind_group = set_bind_group(device, &self.set_bgl, &self.sampler, &set.tex, &set.height_uniform);
             self.content_rev += 1;
             return Ok(());
         }
@@ -2670,7 +2693,7 @@ impl Renderer {
             set.written = true;
             set.neutral_material = false;
             set.retained_overview = false;
-            set.bind_group = set_bind_group(device, &self.set_bgl, &self.sampler, &set.tex);
+            set.bind_group = set_bind_group(device, &self.set_bgl, &self.sampler, &set.tex, &set.height_uniform);
             self.content_rev += 1;
         }
         if unfinished {
@@ -3644,6 +3667,7 @@ impl Renderer {
             accum,
             accum_bg,
             history: None,
+            set_heights: Vec::new(),
             samples: 0,
             resolve,
             resolve_view,
@@ -3828,16 +3852,22 @@ impl Renderer {
 
     /// Record a viewport update. The caller must submit this encoder before reusing the view.
     pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, frame: &Frame) {
-        self.prepare_frame(device, queue, frame, || encoder);
+        self.prepare_frame(device, queue, frame, &[], || encoder);
     }
 
     /// Submit offscreen work independently of presentation. A failed swapchain acquisition can
     /// discard the UI encoder after prepare. The next frame can still reuse this view and its mips.
     /// The result classifies the view's work for performance diagnostics.
     pub fn submit_view(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, frame: &Frame) -> ViewDraw {
+        self.submit_view_with_heights(device, queue, frame, &[])
+    }
+
+    /// Submit a view with height settings in texture-set order for 3D draws.
+    /// A set without an entry uses the frame's shade settings.
+    pub fn submit_view_with_heights(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, frame: &Frame, set_heights: &[ViewportHeight]) -> ViewDraw {
         let mut encoder = None;
         let slot = &mut encoder;
-        let draw = self.prepare_frame(device, queue, frame, move || {
+        let draw = self.prepare_frame(device, queue, frame, set_heights, move || {
             slot.insert(device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("tc_view") }))
         });
         if let Some(encoder) = encoder {
@@ -3846,24 +3876,48 @@ impl Renderer {
         draw
     }
 
+    fn bind_viewport_heights(&mut self, device: &wgpu::Device, set_heights: &[ViewportHeight], fallback: ViewportHeight) {
+        let cached_shadow_displaces = self.shadow.key.is_some_and(|(_, _, displacement, _)| f32::from_bits(displacement[0]) > 0.5);
+        for (index, set) in self.sets.iter_mut().enumerate() {
+            let height = set_heights.get(index).copied().unwrap_or(fallback);
+            if set.height == height {
+                continue;
+            }
+
+            if cached_shadow_displaces && set.height.strength != height.strength {
+                self.shadow.key = None;
+            }
+
+            // Recorded draws can still reference the old uniform
+            set.height = height;
+            set.height_uniform = height.uniform(device);
+            set.bind_group = set_bind_group(device, &self.set_bgl, &self.sampler, &set.tex, &set.height_uniform);
+        }
+    }
+
     fn prepare_frame<'a>(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         frame: &Frame,
+        set_heights: &[ViewportHeight],
         encoder: impl FnOnce() -> &'a mut wgpu::CommandEncoder,
     ) -> ViewDraw {
         self.resolve_pending(device, queue);
         let rev = self.content_rev;
-        let taa = frame.shade.taa && frame.kind == ViewKind::Scene;
-        let changed_view =
-            self.views.get(&frame.view_id).and_then(|view| view.history.as_ref()).is_some_and(|(previous, revision)| *revision == rev && previous != frame);
+        let scene = frame.kind == ViewKind::Scene;
+        let set_heights = if scene { set_heights } else { &[] };
+        let taa = frame.shade.taa && scene;
+
         let staged = self.staged_tile_revisions.as_ref().filter(|range| range.end == rev);
-        let history = self.views.get(&frame.view_id).and_then(|view| {
-            let (previous, revision) = view.history.as_ref()?;
+        let previous = self.views.get(&frame.view_id).and_then(|view| {
+            let (previous_frame, revision) = view.history.as_ref()?;
             let reusable = *revision == rev || staged.is_some_and(|range| range.contains(revision));
-            (reusable && previous == frame).then_some((*revision, view.samples))
+            let matches = reusable && previous_frame == frame && view.set_heights.as_slice() == set_heights;
+            Some((*revision, view.samples, matches))
         });
+        let changed_view = previous.is_some_and(|(revision, _, matches)| revision == rev && !matches);
+        let history = previous.and_then(|(revision, samples, matches)| matches.then_some((revision, samples)));
         let (sample, draw) = match history {
             Some((revision, _)) if revision != rev => return ViewDraw::Reused,
             Some((_, samples)) => {
@@ -3887,6 +3941,11 @@ impl Renderer {
         self.generate_mips(device, encoder);
         let Some(sample) = sample else { return draw };
 
+        let s = &frame.shade;
+        if scene {
+            self.bind_viewport_heights(device, set_heights, ViewportHeight::from_shade(s));
+        }
+
         let aspect = frame.size[0].max(1) as f32 / frame.size[1].max(1) as f32;
         let mut vp = frame.camera.view_proj(aspect);
         if sample > 0 {
@@ -3894,7 +3953,6 @@ impl Renderer {
             let (jx, jy) = (halton(sample, 2) - 0.5, halton(sample, 3) - 0.5);
             vp = Mat4::from_translation(Vec3::new(2.0 * jx / frame.size[0].max(1) as f32, 2.0 * jy / frame.size[1].max(1) as f32, 0.0)) * vp;
         }
-        let s = &frame.shade;
         let (uv_view, uv_xform, uv_rotation) = match frame.kind {
             ViewKind::Scene => (0.0, [1.0, 1.0, 0.0, 0.0], [1.0, 0.0, 1.0, 0.0]),
             ViewKind::Uv { ts, zoom, pan, rotation } => {
@@ -3924,9 +3982,8 @@ impl Renderer {
             Some(m) => [1.0, m.world_per_uv / 16.0, 1.0 / (m.dense.as_ref().unwrap_or(&m.geo).triangles.max(1) as f32 * 0.5).sqrt(), 0.0],
             None => [0.0; 4],
         };
-        let shadow_disp = [disp[0], disp[1] * s.height_strength, disp[2], 0.0];
         let shadow_vp =
-            if !data && s.shadows && lw > 0.0 { self.update_shadow(device, queue, encoder, light, shadow_disp, &frame.visible, s.shadow_size) } else { None };
+            if !data && s.shadows && lw > 0.0 { self.update_shadow(device, queue, encoder, light, disp, &frame.visible, s.shadow_size) } else { None };
         let radius = self.mesh.as_ref().map_or(1.0, |m| m.radius);
 
         // Perspective background rays prevent flat color in orthographic views
@@ -4005,6 +4062,8 @@ impl Renderer {
         upload_overlay(device, queue, v, &frame.overlay, (!data).then_some(s.exposure_ev));
         v.ready = true;
         v.history = Some((frame.clone(), rev));
+        v.set_heights.clear();
+        v.set_heights.extend_from_slice(set_heights);
         v.samples = sample;
         let Some(v) = self.views.get(&frame.view_id) else { return ViewDraw::Unavailable };
         let Some(globals_bg) = v.globals_bg.as_ref() else { return ViewDraw::Unavailable };

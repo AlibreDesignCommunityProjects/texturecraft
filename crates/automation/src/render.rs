@@ -12,6 +12,7 @@ use texturecraft_render::displace::trace_geometry;
 use texturecraft_render::gpu_aux_view::AuxSource;
 use texturecraft_render::gpu_composite::CompositeProgram;
 use texturecraft_render::gpu_trace::GpuTracer;
+use texturecraft_render::renderer::ViewportHeight;
 use texturecraft_render::trace::{TraceDisplay, TraceScene, TraceSet, TraceSettings, Tracer};
 use texturecraft_render::{Frame, Shade, ViewKind};
 
@@ -221,16 +222,22 @@ impl Gpu {
             self.upload_view_image(s, kind)?;
         }
 
+        let (view_shade, set_heights) = match kind {
+            ViewKind::Scene => (shade_for_set(s, None), s.doc.project.texture_sets.iter().map(ViewportHeight::from).collect::<Vec<_>>()),
+            ViewKind::Uv { .. } => (shade(s), Vec::new()),
+        };
         let frame = Frame {
             view_id: 1,
             size,
             kind,
             camera,
-            shade: Shade { background, ..shade(s) },
+            shade: Shade { background, ..view_shade },
             visible: s.doc.project.texture_sets.iter().map(|t| t.visible).collect(),
             overlay: Vec::new(),
         };
-        self.h.render(&frame).ok_or_else(|| "the GPU returned no image".to_string())
+
+        self.h.renderer.submit_view_with_heights(&self.h.device, &self.h.queue, &frame, &set_heights);
+        self.h.renderer.read_view(&self.h.device, &self.h.queue, frame.view_id).ok_or_else(|| "the GPU returned no image".to_string())
     }
 
     /// [`path_trace`] on the GPU (compute shaders); errors when the adapter or the scene does
@@ -396,6 +403,10 @@ pub fn path_trace(
 
 /// How the viewport shades the session (the app's `viewport::shade`).
 pub fn shade(s: &Session) -> Shade {
+    shade_for_set(s, Some(s.ts()))
+}
+
+fn shade_for_set(s: &Session, texture_set: Option<usize>) -> Shade {
     let (view_mode, channel) = match s.view {
         ViewMode::Material => (0, 0),
         ViewMode::Channel(c) => (1, c.index() as u32),
@@ -403,7 +414,8 @@ pub fn shade(s: &Session) -> Shade {
         ViewMode::UvChecker => (3, 0),
         ViewMode::NormalHeightMesh => (4, 0),
     };
-    let active_set = s.doc.project.texture_sets.get(s.ts());
+    let active_set = texture_set.and_then(|index| s.doc.project.texture_sets.get(index));
+
     Shade {
         height_strength: active_set.map_or(1.0, |t| t.atlas_height_strength()),
         height_y_factor: active_set.map_or(1.0, |t| t.atlas_height_y_factor()),
@@ -470,6 +482,42 @@ mod tests {
         let worst = on_gpu.iter().zip(&on_cpu).map(|(gpu, cpu)| gpu.abs_diff(*cpu)).max().unwrap_or(0);
         assert!(worst <= 3, "the GPU render differs from the CPU's by {worst} levels");
         assert!(on_gpu.chunks(4).any(|pixel| pixel[0] > pixel[2] + 40), "the orange fill shows");
+    }
+
+    #[test]
+    fn headless_scene_keeps_each_sets_height_when_selection_changes() {
+        let Some(headless) = texturecraft_render::headless::Headless::for_required_tests() else { return };
+        let mesh = texturecraft_engine::geom::primitives::material_ball();
+        let mut session = Session::new_project("Test", mesh, "builtin:material_ball", None, 128).unwrap();
+        session.doc.project.display.taa = false;
+        session.doc.project.display.displacement = true;
+        execute(&mut session, "textureSet.select", &json!({"ts": 0})).unwrap();
+        execute(&mut session, "layer.add.fill", &json!({"height": 0.5})).unwrap();
+        execute(&mut session, "textureSet.settings", &json!({"ts": 0, "heightStrength": 1.0})).unwrap();
+        execute(&mut session, "textureSet.settings", &json!({"ts": 1, "heightStrength": 0.0})).unwrap();
+        let mut gpu = Gpu {
+            h: headless,
+            mesh_id: 0,
+            sets: Vec::new(),
+            env: Default::default(),
+            tracer: None,
+            gpu_compositing: false,
+            composited: Vec::new(),
+            gpu_views: false,
+        };
+        let camera = session.camera;
+        let mut render = |session: &mut Session| gpu.render(session, ViewKind::Scene, [160, 120], camera, texturecraft_render::DEFAULT_BACKGROUND).unwrap().2;
+
+        let first_selected = render(&mut session);
+        execute(&mut session, "textureSet.select", &json!({"ts": 1})).unwrap();
+        let second_selected = render(&mut session);
+
+        let worst = first_selected.iter().zip(&second_selected).map(|(first, second)| first.abs_diff(*second)).max().unwrap();
+        assert!(worst <= 1, "selecting the pedestal must not remove the ball's displacement, but pixels differ by {worst} levels");
+
+        execute(&mut session, "textureSet.settings", &json!({"ts": 0, "heightStrength": 0.0})).unwrap();
+        let flattened = render(&mut session);
+        assert!(flattened.iter().zip(&second_selected).any(|(flat, raised)| flat.abs_diff(*raised) > 1), "editing the unselected ball changes the scene");
     }
 
     /// Tiling: a set whose UV coverage exceeds the device's storage binding composites on the
