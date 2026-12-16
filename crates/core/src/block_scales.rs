@@ -10,18 +10,23 @@ pub struct BlockScales {
 impl BlockScales {
     /// Map a point in the full 2D tile grid to its packed texture location. Allow drags outside the view.
     pub fn atlas_uv(&self, uv: [f32; 2]) -> [f32; 2] {
+        self.atlas_uv_with_scale(uv).0
+    }
+
+    /// Map a view point and return the tile scale that also converts distances within that tile.
+    pub fn atlas_uv_with_scale(&self, uv: [f32; 2]) -> ([f32; 2], f32) {
         self.map_point(uv, uv, false)
     }
 
     /// Expand a packed point into the 2D grid. Use the triangle center as the reference for vertices
     /// on tile boundaries, or the point itself for a brush or handle.
     pub fn view_uv(&self, uv: [f32; 2], reference: [f32; 2]) -> [f32; 2] {
-        self.map_point(uv, reference, true)
+        self.map_point(uv, reference, true).0
     }
 
-    fn map_point(&self, uv: [f32; 2], reference: [f32; 2], expand: bool) -> [f32; 2] {
+    fn map_point(&self, uv: [f32; 2], reference: [f32; 2], expand: bool) -> ([f32; 2], f32) {
         if self.scales.is_empty() {
-            return uv;
+            return (uv, 1.0);
         }
 
         let columns = self.cols as usize;
@@ -32,7 +37,7 @@ impl BlockScales {
         let origin = [column as f32 / columns as f32, row as f32 / rows as f32];
         let factor = if expand { scale.recip() } else { scale };
 
-        std::array::from_fn(|axis| origin[axis] + (uv[axis] - origin[axis]) * factor)
+        (std::array::from_fn(|axis| origin[axis] + (uv[axis] - origin[axis]) * factor), factor)
     }
 
     /// Split a view-space dab at tile edges. Each part gives a packed center (possibly

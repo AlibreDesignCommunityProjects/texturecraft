@@ -6,7 +6,7 @@ use std::collections::{BTreeSet, HashSet};
 use texturecraft_compose::MaskGray;
 use texturecraft_geom::glam::Vec2;
 use texturecraft_geom::triangle_partition::CORNER_GRID_STEPS;
-use texturecraft_geom::{Mesh, NO_TRI, TrianglePartition};
+use texturecraft_geom::{Mesh, NO_TRI, TrianglePartition, UvGBuffer};
 use texturecraft_paint::{EyeDepth, fill_triangle_surfaces, screen_point};
 
 use crate::fill_mode::FillMode;
@@ -29,14 +29,38 @@ impl Session {
     /// Fill like [`Session::polygon_fill`] at texture coordinate `uv` (the 2D view): the triangle covering that texel's center, so slivers thinner than a texel can't be clicked
     pub fn polygon_fill_uv(&mut self, uv: Vec2) -> Result<usize> {
         self.refuse_while_baking()?;
-        let gbuf = self.caches.get(self.ts()).map(|cache| cache.gbuf.clone()).ok_or_else(|| EngineError::Other("texture set not ready".into()))?;
-        let size = Vec2::new(gbuf.width as f32, gbuf.height as f32);
-        let texel = (uv * size).floor();
-        let triangle = (texel.cmpge(Vec2::ZERO).all() && texel.cmplt(size).all())
-            .then(|| gbuf.tri.get(texel.y as usize * gbuf.width as usize + texel.x as usize).copied())
-            .flatten()
-            .filter(|triangle| *triangle != NO_TRI)
-            .ok_or_else(|| EngineError::Other("nothing under the cursor".into()))?;
+        let cache = self.caches.get(self.ts()).ok_or_else(|| EngineError::Other("texture set not ready".into()))?;
+        let triangle = triangle_at_uv(&cache.gbuf, uv).ok_or_else(|| EngineError::Other("nothing under the cursor".into()))?;
+
+        self.fill_group_of(triangle)
+    }
+
+    /// Fill the triangle at a position in the full-size 2D view grid.
+    pub fn polygon_fill_view_uv(&mut self, uv: Vec2) -> Result<usize> {
+        self.refuse_while_baking()?;
+        let set = self.doc.project.texture_set(self.ts())?;
+        let cache = self.caches.get(self.ts()).ok_or_else(|| EngineError::Other("texture set not ready".into()))?;
+        let layout = &cache.composite.block_scales;
+        let hit = triangle_at_uv(&cache.gbuf, Vec2::from_array(layout.atlas_uv(uv.to_array())));
+
+        let triangle = if let Some(grid) = set.tile_grid().filter(|_| !layout.layout().2.is_empty() && uv.is_finite()) {
+            let view_weights = |triangle| uv_weights(self.uv_view_triangle(grid, triangle)?, uv);
+
+            // Keep the texel's existing owner when it is also under the pointer in the view
+            hit.filter(|&triangle| view_weights(triangle as usize).is_some()).or_else(|| {
+                // Crossing triangles can use another tile's transform at this point
+                self.mesh.triangles_of(set.material).find_map(|triangle| {
+                    let [wa, wb, wc] = view_weights(triangle)?;
+                    let [a, b, c] = self.mesh.tri(triangle)?;
+                    let uvs = &self.mesh.uvs;
+                    let packed_uv = wa * *uvs.get(a)? + wb * *uvs.get(b)? + wc * *uvs.get(c)?;
+                    triangle_at_uv(&cache.gbuf, packed_uv).filter(|&owner| owner as usize == triangle)
+                })
+            })
+        } else {
+            hit
+        };
+        let triangle = triangle.ok_or_else(|| EngineError::Other("nothing under the cursor".into()))?;
 
         self.fill_group_of(triangle)
     }
@@ -295,6 +319,29 @@ impl Session {
 
         painted.map(|_| selected_count)
     }
+}
+
+fn triangle_at_uv(gbuf: &UvGBuffer, uv: Vec2) -> Option<u32> {
+    let size = Vec2::new(gbuf.width as f32, gbuf.height as f32);
+    let texel = (uv * size).floor();
+    if !(texel.cmpge(Vec2::ZERO).all() && texel.cmplt(size).all()) {
+        return None;
+    }
+
+    gbuf.tri.get(texel.y as usize * gbuf.width as usize + texel.x as usize).copied().filter(|&triangle| triangle != NO_TRI)
+}
+
+fn uv_weights([a, b, c]: [Vec2; 3], point: Vec2) -> Option<[f32; 3]> {
+    let (ab, ac, ap) = (b - a, c - a, point - a);
+    let area = ab.perp_dot(ac);
+    if area == 0.0 || !area.is_finite() {
+        return None;
+    }
+
+    let wb = ap.perp_dot(ac) / area;
+    let wc = ab.perp_dot(ap) / area;
+    let weights = [1.0 - wb - wc, wb, wc];
+    weights.iter().all(|&weight| weight >= 0.0).then_some(weights)
 }
 
 /// Triangles `depth` (rendered for a `viewport` pixel view) shows in the viewport pixels from `low` to `high`, both edges included

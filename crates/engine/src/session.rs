@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Deserialize, Serialize};
 use texturecraft_compose::{BakedMaps, BelowCache, Composite, PaintTarget, PixelStore, SeamPaddingInput, StackKey, StrokePreview, covered_tiles};
-use texturecraft_core::{Channel, ChannelFormat, Layer, LayerId, LayerKind, Project, TextureSet, UvPaddingMode};
+use texturecraft_core::{Channel, ChannelFormat, Layer, LayerId, LayerKind, Project, TextureSet, TileGrid, UvPaddingMode};
 use texturecraft_geom::glam::Vec2;
 use texturecraft_geom::{Bvh, Mesh, OrbitCamera, UvGBuffer};
 use texturecraft_paint::{BrushSettings, EyeDepth, Stroke, StrokeCanvas};
@@ -903,19 +903,25 @@ impl Session {
 
             // Atlas packing may duplicate shared vertices while preserving triangle order
             for triangle in self.mesh.triangles_of(set.material) {
-                let (Some(packed), Some(original)) = (self.mesh.tri(triangle), self.source.tri(triangle)) else { continue };
+                let (Some(packed), Some(view_uvs)) = (self.mesh.tri(triangle), self.uv_view_triangle(grid, triangle)) else { continue };
 
-                for (packed_index, source_index) in packed.into_iter().zip(original) {
-                    if let (Some(vertex), Some(uv)) = (vertices.get_mut(packed_index), self.source.uvs.get(source_index)) {
-                        let [x, y] = grid.to_atlas(uv.to_array());
-                        vertex[0] = x;
-                        vertex[1] = y;
+                for (packed_index, uv) in packed.into_iter().zip(view_uvs) {
+                    if let Some(vertex) = vertices.get_mut(packed_index) {
+                        vertex[0] = uv.x;
+                        vertex[1] = uv.y;
                     }
                 }
             }
         }
 
         Some(vertices)
+    }
+
+    /// The displayed corners of a mixed-resolution triangle, in full-grid UVs.
+    pub(crate) fn uv_view_triangle(&self, grid: TileGrid, triangle: usize) -> Option<[Vec2; 3]> {
+        let [a, b, c] = self.source.tri(triangle)?;
+        let corners = [*self.source.uvs.get(a)?, *self.source.uvs.get(b)?, *self.source.uvs.get(c)?];
+        Some(corners.map(|uv| Vec2::from_array(grid.to_atlas(uv.to_array()))))
     }
 
     pub fn project(&self) -> &Project {

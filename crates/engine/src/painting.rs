@@ -697,8 +697,9 @@ impl Session {
                 let originals = batch.len();
                 for index in 0..originals {
                     let mut stamp = batch[index];
-                    stamp.center = Vec2::from_array(layout.atlas_uv(stamp.center.to_array()));
-                    mirror.add_copies(&stamp, batch);
+                    let (atlas_center, tile_scale) = layout.atlas_uv_with_scale(stamp.center.to_array());
+                    stamp.center = Vec2::from_array(atlas_center);
+                    mirror.add_copies(&stamp, stamp.radius * tile_scale, batch);
                 }
                 for copy in &mut batch[originals..] {
                     copy.center = to_view(copy.center);

@@ -2583,7 +2583,7 @@ fn view_2d(app: &mut TextureCraftApp, ui: &mut Ui, rect: Rect, sync: &mut Pendin
             app,
             ui,
             &response,
-            |session, point| session.polygon_fill_uv(to_uv(point)),
+            |session, point| session.polygon_fill_view_uv(view_map.to_uv(point)),
             |session, corner, opposite| session.drag_polygon_fill_box_uv(to_uv(corner), to_uv(opposite)),
         );
     } else if painting {
