@@ -32,6 +32,11 @@ fn regular_or_missing(path: &Path) -> io::Result<bool> {
 /// created exclusively beside it and renamed over the name, which replaces a link rather than
 /// writing through it (the engine's `write_atomic` deliberately resolves the target instead).
 fn write_no_follow(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_no_follow_reporting(path, bytes, crate::diagnostic_warning)
+}
+
+/// [`write_no_follow`], passing what goes wrong beside the write itself (cleanup, folder sync) to `warn`.
+fn write_no_follow_reporting(path: &Path, bytes: &[u8], mut warn: impl FnMut(&str)) -> io::Result<()> {
     let parent = path.parent().ok_or_else(|| io::Error::other("the Nightly record has no folder"))?;
     let name = path.file_name().and_then(|name| name.to_str()).ok_or_else(|| io::Error::other("the Nightly record name is not Unicode"))?;
     let temporary = parent.join(format!(".{name}.{}.tmp", std::process::id()));
@@ -44,9 +49,7 @@ fn write_no_follow(path: &Path, bytes: &[u8]) -> io::Result<()> {
     }
     let staged = write_staged(&mut options, &temporary, bytes).and_then(|()| std::fs::rename(&temporary, path));
     if let Err(error) = staged {
-        if let Err(cleanup) = std::fs::remove_file(&temporary) {
-            log::warn!("cannot remove the staged Nightly record {}: {cleanup}", temporary.display());
-        }
+        discard_staged(&temporary, &mut warn);
         return Err(error);
     }
 
@@ -55,9 +58,20 @@ fn write_no_follow(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Ok(folder) = File::open(parent)
         && let Err(error) = folder.sync_all()
     {
-        log::warn!("cannot sync the Nightly record folder {}: {error}", parent.display());
+        warn(&format!("cannot sync the Nightly record folder {}: {error}", parent.display()));
     }
     Ok(())
+}
+
+/// Remove the staged file a failed write left. One that was never created (its open failed) is
+/// nothing to clean up; any other failure goes to `warn`, and the caller still returns the write's
+/// own error.
+fn discard_staged(temporary: &Path, warn: impl FnOnce(&str)) {
+    match std::fs::remove_file(temporary) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => warn(&format!("cannot remove the staged Nightly record {}: {error}", temporary.display())),
+    }
 }
 
 /// Write the whole file and flush it to the device before it may replace the destination.
@@ -267,6 +281,30 @@ mod tests {
         assert_eq!(fields, ["schema_version", "channel", "version", "commit"].into_iter().collect());
         assert!(data["commit"].is_null(), "missing provenance must not be invented");
         watch.complete().unwrap();
+    }
+
+    /// A write whose staged file was never created returns its own error and no cleanup warning.
+    #[test]
+    fn a_write_that_staged_nothing_returns_its_error_without_a_cleanup_warning() {
+        let fixture = Fixture::new();
+        let mut warnings = Vec::new();
+        let error = write_no_follow_reporting(&fixture.0.join("missing").join(RECORD), b"{}", |warning| warnings.push(warning.to_owned())).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        assert!(warnings.is_empty(), "nothing was staged, so there is nothing to clean up: {warnings:?}");
+        assert_eq!(std::fs::read_dir(&fixture.0).unwrap().count(), 0);
+    }
+
+    /// A staged name that cannot be removed is reported, and the caller still gets the write's error.
+    #[test]
+    fn a_stuck_staged_file_is_reported_beside_the_original_write_error() {
+        let fixture = Fixture::new();
+        let stuck = fixture.0.join(format!(".{RECORD}.{}.tmp", std::process::id()));
+        std::fs::create_dir(&stuck).unwrap();
+        let mut warnings = Vec::new();
+        let error = write_no_follow_reporting(&fixture.0.join(RECORD), b"{}", |warning| warnings.push(warning.to_owned())).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists, "the staged write's own error: {error}");
+        assert!(warnings.len() == 1 && warnings[0].contains("cannot remove the staged Nightly record"), "{warnings:?}");
+        assert!(!fixture.0.join(RECORD).exists());
     }
 
     #[test]
