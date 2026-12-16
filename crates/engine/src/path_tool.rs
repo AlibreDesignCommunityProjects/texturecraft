@@ -1326,12 +1326,13 @@ impl Session {
             return Err(EngineError::Other("a filled path needs at least three points".into()));
         }
 
-        // Fit the curve through the displayed handles, including across tile boundaries.
+        // Fit the curve in display space so it follows handles across tile seams
         let mut points = points;
         let layout = self.doc.project.texture_sets.get(self.ts()).filter(|_| uv).map(|set| set.block_scales()).unwrap_or_default();
         for p in &mut points {
             *p = Vec2::from_array(layout.view_uv(p.to_array(), p.to_array()));
         }
+
         let mut curve = spline_with_corners(&points, &corners, closed, if uv { STEP_UV } else { STEP_PX });
         if fill {
             return Ok(json!({ "filledTiles": self.lasso_fill(curve, uv, viewport)? }));
@@ -1340,6 +1341,7 @@ impl Session {
         for p in &mut curve {
             *p = Vec2::from_array(layout.atlas_uv(p.to_array()));
         }
+
         Ok(json!({ "tiles": self.stroke_uv_points(&curve)? }))
     }
 

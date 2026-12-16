@@ -265,13 +265,12 @@ impl Session {
         };
         let composite_pickup = matches!(target, Some(PaintTarget::Layer(_))) && pickup.is_some() && layer_source.is_none() && smudge_target.is_none();
 
-        // Defer CPU pickup tiles until the stroke actually uses the CPU
-        // The GPU clone and smudge kernels use a constant texel shift. Only a mixed
-        // 2D layout needs a per-texel transform between source and destination.
+        // The GPU pickup's fixed texel shift cannot follow mixed 2D tile scales
         let tiled_pickup = uv_mode && pickup.is_some() && self.caches.get(ts).is_some_and(|cache| !cache.composite.block_scales.layout().2.is_empty());
         let device_pickup = matches!(tool, Tool::Smudge | Tool::Clone) && self.brush_device.is_some() && !tiled_pickup;
+
         if composite_pickup && self.solo.is_none() && !device_pickup {
-            // Resolve pending set tiles only when the GPU refuses the pickup snapshot
+            // CPU pickup needs the current composite before the stroke begins
             self.update();
         }
 
@@ -477,7 +476,7 @@ impl Session {
                     None
                 }
 
-                // A device error fails the stroke: the CPU does not paint it instead
+                // A device error must abort the stroke
                 Err(crate::gpu_failure::GpuFailure::Device(error)) => {
                     self.doc = before;
                     return Err(self.fail_stroke(format!("GPU brush could not start: {error}")));
@@ -681,14 +680,17 @@ impl Session {
         let settings = &active.stroke.settings;
         let shape = Shape::new(settings.alpha, active.image_alpha.as_deref(), active.library_alpha.as_deref(), settings.alpha_params);
 
-        // The copies of each dab: the Clone tool's pickup offset is fixed, so it paints none
+        // A fixed Clone offset cannot follow mirrored copies
         let material = self.doc.project.texture_sets.get(active.ts).map(|t| t.material).unwrap_or(0);
         let mirror = (self.tool.tool != Tool::Clone)
             .then(|| UvMirror::new(&settings.symmetry, active.stroke.center(), &self.mesh, &self.bvh, &cache.gbuf, material))
             .flatten();
         let layout = &cache.composite.block_scales;
         let to_view = |point: Vec2| Vec2::from_array(layout.view_uv(point.to_array(), point.to_array()));
-        let height_over_width = if layout.layout().2.is_empty() { 1.0 } else { cache.size.1 as f32 / cache.size.0 as f32 };
+        let mixed = !layout.layout().2.is_empty();
+        let height_over_width = if mixed { cache.size.1 as f32 / cache.size.0 as f32 } else { 1.0 };
+        let mixed_smudge = mixed && active.canvas.pickup.as_ref().is_some_and(|pickup| matches!(pickup.mode, PickupMode::Smudge { .. }));
+
         let _ = progress.sample(settings, to_view(uv), pressure, height_over_width, |batch| {
             record_uv_dabs(&mut active.replay, batch);
             if let Some(mirror) = &mirror {
@@ -702,6 +704,16 @@ impl Session {
                     copy.center = to_view(copy.center);
                 }
             }
+
+            if mixed_smudge {
+                for &stamp in batch.iter() {
+                    let parts = crate::uv_stroke_state::dab_parts(layout, stamp);
+                    texturecraft_paint::rasterize_uv_smudge(&mut active.canvas, &cache.gbuf, shape, stamp.source, parts);
+                }
+
+                return Ok(());
+            }
+
             crate::uv_stroke_state::paint_tiles(layout, batch, |batch| {
                 if let Some(device) = &mut active.device {
                     match device.append_uv(batch) {
@@ -1396,6 +1408,7 @@ impl Session {
             let view = [u + du, v + dv];
             return view.iter().all(|v| (0.0..=1.0).contains(v)).then(|| Vec2::from_array(layout.atlas_uv(view)));
         }
+
         self.clone_source_at(at)
     }
 

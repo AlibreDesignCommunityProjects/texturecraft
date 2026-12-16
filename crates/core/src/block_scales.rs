@@ -24,33 +24,36 @@ impl BlockScales {
             return uv;
         }
 
-        let cols = self.cols as usize;
-        let rows = self.scales.len() / cols;
-        let x = ((reference[0] * cols as f32) as usize).min(cols - 1);
-        let y = ((reference[1] * rows as f32) as usize).min(rows - 1);
-        let scale = self.scales[y * cols + x];
-        let origin = [x as f32 / cols as f32, y as f32 / rows as f32];
+        let columns = self.cols as usize;
+        let rows = self.scales.len() / columns;
+        let column = ((reference[0] * columns as f32) as usize).min(columns - 1);
+        let row = ((reference[1] * rows as f32) as usize).min(rows - 1);
+        let scale = self.scales[row * columns + column];
+        let origin = [column as f32 / columns as f32, row as f32 / rows as f32];
         let factor = if expand { scale.recip() } else { scale };
-        std::array::from_fn(|i| origin[i] + (uv[i] - origin[i]) * factor)
+
+        std::array::from_fn(|axis| origin[axis] + (uv[axis] - origin[axis]) * factor)
     }
 
     /// Split a view-space dab at tile edges. Each part gives a packed center (possibly
     /// outside its tile), the tile scale and half-open packed UV bounds.
     pub fn dab_parts(&self, uv: [f32; 2], reach: f32) -> impl Iterator<Item = ([f32; 2], f32, [f32; 4])> + '_ {
-        let cols = self.cols.max(1);
-        let rows = self.scales.len() as u32 / cols;
-        let (w, h) = (cols as f32, rows.max(1) as f32);
-        let (x, y, r) = (uv[0] * w, uv[1] * h, reach * w);
-        let left = ((x - r).floor() as u32).min(cols);
-        let right = ((x + r).ceil() as u32).min(cols);
-        let top = ((y - r).floor() as u32).min(rows);
-        let bottom = ((y + r).ceil() as u32).min(rows);
+        let columns = self.cols.max(1);
+        let rows = self.scales.len() as u32 / columns;
+        let (grid_width, grid_height) = (columns as f32, rows.max(1) as f32);
+        let (x, y) = (uv[0] * grid_width, uv[1] * grid_height);
+        let reach_blocks = reach * grid_width;
+        let left = ((x - reach_blocks).floor() as u32).min(columns);
+        let right = ((x + reach_blocks).ceil() as u32).min(columns);
+        let top = ((y - reach_blocks).floor() as u32).min(rows);
+        let bottom = ((y + reach_blocks).ceil() as u32).min(rows);
+
         (top..bottom).flat_map(move |row| {
-            (left..right).map(move |col| {
-                let scale = self.scales[(row * cols + col) as usize];
-                let (u, v) = (col as f32, row as f32);
-                let center = [(u + (x - u) * scale) / w, (v + (y - v) * scale) / h];
-                (center, scale, [u / w, v / h, (u + scale) / w, (v + scale) / h])
+            (left..right).map(move |column| {
+                let scale = self.scales[(row * columns + column) as usize];
+                let (u, v) = (column as f32, row as f32);
+                let center = [(u + (x - u) * scale) / grid_width, (v + (y - v) * scale) / grid_height];
+                (center, scale, [u / grid_width, v / grid_height, (u + scale) / grid_width, (v + scale) / grid_height])
             })
         })
     }

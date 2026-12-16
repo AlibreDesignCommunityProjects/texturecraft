@@ -2662,7 +2662,7 @@ fn view_2d(app: &mut TextureCraftApp, ui: &mut Ui, rect: Rect, sync: &mut Pendin
     }
 
     if app.ui.mode == crate::state::Mode::Baking {
-        bake_paint_overlay(app, ui, &painter, &|u, v| view_map.to_screen(u, v));
+        bake_paint_overlay(app, ui, &painter, &layout, &|u, v| view_map.to_screen(u, v));
         if bake_paint_on && let Some(hover) = response.hover_pos() {
             let radius = (view_map.to_screen(app.ui.bake_paint_brush.radius, 0.0) - view_map.to_screen(0.0, 0.0)).length().max(BAKE_PAINT_CURSOR_MIN_RADIUS);
             painter.circle_stroke(hover, radius, Stroke::new(BAKE_PAINT_CURSOR_STROKE, Color32::from_white_alpha(BAKE_PAINT_CURSOR_ALPHA)));
@@ -2829,8 +2829,15 @@ fn bake_paint_input(app: &mut TextureCraftApp, ui: &Ui, resp: &egui::Response, t
 }
 
 /// The skew map as a translucent orange layer over the UV square from `top_left` to `bottom_right`.
-fn bake_paint_overlay(app: &TextureCraftApp, ui: &Ui, painter: &egui::Painter, to_screen: &dyn Fn(f32, f32) -> egui::Pos2) {
+fn bake_paint_overlay(
+    app: &TextureCraftApp,
+    ui: &Ui,
+    painter: &egui::Painter,
+    layout: &texturecraft_engine::core::BlockScales,
+    to_screen: &dyn Fn(f32, f32) -> egui::Pos2,
+) {
     let Some(k) = app.session.doc.bake_paint.get(&(app.session.ts(), app.ui.bake_paint_brush.target)).filter(|k| k.values.len() > 1) else { return };
+
     let key = (app.session.revision, std::sync::Arc::as_ptr(k) as usize);
     let id = ui.scope_id().with("bake_paint_overlay_texture");
     let cached: Option<((u64, usize), egui::TextureHandle)> = ui.data(|d| d.get_temp(id));
@@ -2864,14 +2871,16 @@ fn bake_paint_overlay(app: &TextureCraftApp, ui: &Ui, painter: &egui::Painter, t
         }
         mesh.indices.extend([0, 1, 2, 0, 2, 3].map(|i| i + start));
     };
-    if let Some(set) = app.session.doc.project.texture_sets.get(app.session.ts())
-        && !set.tile_resolutions.is_empty()
+    let (block_texels, _, scales) = layout.layout();
+    if !scales.is_empty()
+        && let Some(set) = app.session.doc.project.texture_sets.get(app.session.ts())
         && let Some(grid) = set.tile_grid()
     {
         let (width, height) = (1.0 / grid.cols as f32, 1.0 / grid.rows as f32);
         for &udim in &set.uv_tiles {
             if let Some((x, y)) = grid.block(udim) {
-                tile(x as f32 * width, y as f32 * height, width, height, set.tile_scale(udim));
+                let scale = layout.at(x * block_texels, y * block_texels);
+                tile(x as f32 * width, y as f32 * height, width, height, scale);
             }
         }
     } else {

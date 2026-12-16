@@ -17,6 +17,7 @@ use crate::{StampBlending, StampSource};
 mod lane;
 mod pickup_reads;
 mod pickup_snapshot;
+mod tile_history;
 
 pub use pickup_snapshot::PickupSnapshot;
 
@@ -25,9 +26,11 @@ pub const PICKUP_SOURCE_REFUSED: &str = "The GPU compositor cannot write the clo
 
 use lane::Lane;
 use pickup_reads::PickupReads;
+use tile_history::TileHistory;
 
 /// Per carried channel the source's straight values, and per channel its coverage
 type ChannelCoverage = (Vec<(Channel, TileImage)>, Vec<TileImage>);
+type GatherDabPart<'a> = dyn FnMut(&[(u32, u32, f32)], [f32; 2]) + 'a;
 
 /// How a pickup stroke finds the values it deposits.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -82,13 +85,6 @@ pub struct Pickup {
     read_values: Vec<[f32; 3]>,
     /// The alpha each channel of a read receives (per-channel coverage only).
     read_alphas: Vec<f32>,
-}
-
-#[derive(Clone, Debug)]
-struct TileHistory {
-    tile: [u32; 2],
-    source: Option<StampSource>,
-    center: [f32; 2],
 }
 
 fn get(img: &TileImage, c: Channel, x: u32, y: u32) -> [f32; 3] {
@@ -356,11 +352,44 @@ impl Pickup {
     /// symmetry copy it belongs to, None for the stroke itself) into the stroke `alpha` and the
     /// carried values. False when nothing was deposited: the first smudge stamp only picks up.
     pub fn stamp(&mut self, alpha: &mut TileImage, texels: &[(u32, u32, f32)], center: [f32; 2], source: Option<StampSource>, blending: StampBlending) -> bool {
-        if texels.is_empty() {
-            return false;
-        }
+        self.dab(alpha, source, blending, |gather| gather(texels, center))
+    }
 
-        let mut lane = if self.isolated && matches!(self.mode, PickupMode::Smudge { .. }) { Some(self.take_lane(source, alpha)) } else { None };
+    /// Gather every part before depositing so a later part cannot sample the current dab.
+    pub(crate) fn dab(
+        &mut self,
+        alpha: &mut TileImage,
+        source: Option<StampSource>,
+        blending: StampBlending,
+        gather_parts: impl FnOnce(&mut GatherDabPart<'_>),
+    ) -> bool {
+        self.reads.clear();
+        self.read_values.clear();
+        self.read_alphas.clear();
+
+        let isolated = self.isolated && matches!(self.mode, PickupMode::Smudge { .. });
+        let mut lane = None;
+        gather_parts(&mut |texels, center| {
+            if texels.is_empty() {
+                return;
+            }
+
+            if isolated && lane.is_none() {
+                lane = Some(self.take_lane(source, alpha));
+            }
+            self.gather_part(alpha, texels, center, source, lane.as_mut());
+        });
+
+        let painted = !self.reads.is_empty();
+        if painted {
+            self.deposit_dab(alpha, blending, lane.as_mut());
+        }
+        self.lanes.extend(lane);
+        painted
+    }
+
+    /// Gather a part against the previous dab's deposits, advancing the relevant movement history.
+    fn gather_part(&mut self, alpha: &TileImage, texels: &[(u32, u32, f32)], center: [f32; 2], source: Option<StampSource>, mut lane: Option<&mut Lane>) {
         let (shift, strength, smudge) = match self.mode {
             PickupMode::Clone { offset } => (offset, 1.0, false),
             PickupMode::Smudge { strength } => {
@@ -371,7 +400,7 @@ impl Pickup {
                         None => self.prev.replace(center),
                     }
                 } else {
-                    // The clipped halves of one dab are simultaneous, not successive moves.
+                    // Each clipped part advances its own tile's movement history
                     let tile = [texels[0].0 / block, texels[0].1 / block];
                     match self.tile_history.iter_mut().find(|h| h.tile == tile && h.source == source) {
                         Some(h) => Some(std::mem::replace(&mut h.center, center)),
@@ -381,12 +410,12 @@ impl Pickup {
                         }
                     }
                 };
-                let Some(prev) = prev else { return self.put_back(lane, false) };
+                let Some(prev) = prev else { return };
                 let delta = [center[0] - prev[0], center[1] - prev[1]];
 
                 // A jump across a UV seam or lifted cursor has nothing to drag along
                 if delta[0].hypot(delta[1]) > extent(texels) {
-                    return self.put_back(lane, false);
+                    return;
                 }
 
                 // Nearest-texel pickup avoids smoothing sub-texel stamp spacing
@@ -394,7 +423,7 @@ impl Pickup {
             }
         };
         if strength <= 0.0 {
-            return self.put_back(lane, false);
+            return;
         }
 
         self.load_tiles(texels, shift);
@@ -404,12 +433,8 @@ impl Pickup {
         // Each symmetry copy reads its own deposits
         let (seen_alpha, seen_alphas, seen_values) = match &lane {
             Some(lane) => (lane.alpha.as_ref(), &lane.alphas, &lane.values),
-            None => (Some(&*alpha), &self.alphas, &self.values),
+            None => (Some(alpha), &self.alphas, &self.values),
         };
-        self.reads.clear();
-        self.read_values.clear();
-        self.read_alphas.clear();
-
         for &(x, y, footprint_alpha) in texels {
             let [sx, sy] = self.shifted_texel(x, y, shift);
             if !(footprint_alpha > 0.0 && (0..w).contains(&sx) && (0..h).contains(&sy) && covered(&self.gbuf, sx as u32, sy as u32)) {
@@ -450,14 +475,16 @@ impl Pickup {
 
             self.reads.push((x, y, strongest_alpha));
         }
+    }
 
+    /// Apply the gathered deposits after every part of the logical dab has read its sources.
+    fn deposit_dab(&mut self, alpha: &mut TileImage, blending: StampBlending, lane: Option<&mut Lane>) {
+        let per_channel = self.channel_alphas().is_some();
         let reads = PickupReads { texels: &self.reads, values: &self.read_values, alphas: per_channel.then_some(&self.read_alphas) };
-        if let Some(lane) = &mut lane {
+        if let Some(lane) = lane {
             reads.deposit(lane.alpha.as_mut(), &mut lane.alphas, &mut lane.values, blending);
         }
         reads.deposit(Some(alpha), &mut self.alphas, &mut self.values, blending);
-        let painted = !self.reads.is_empty();
-        self.put_back(lane, painted)
     }
 
     /// A clone stroke's source for a GPU brush (None for smudge). A pickup evaluating its source
@@ -745,11 +772,6 @@ impl Pickup {
             }
         }
     }
-
-    fn put_back(&mut self, lane: Option<Lane>, painted: bool) -> bool {
-        self.lanes.extend(lane);
-        painted
-    }
 }
 
 /// Tiles with texels on the UV islands, the only ones a clone or smudge reads
@@ -1024,6 +1046,44 @@ mod tests {
         assert!(!dab(34, 8, [31.5, 8.0]));
         assert!(dab(29, 16, [33.0, 16.0]));
         assert!(dab(34, 8, [32.5, 8.0]));
+    }
+
+    #[test]
+    fn mixed_tile_smudge_reads_each_part_before_depositing() {
+        use crate::{BrushAlpha, Shape, StrokeCanvas, UvStamp, rasterize_uv_smudge};
+        use texturecraft_geom::glam::Vec2;
+
+        let block = TILE / 2;
+        let mut set = texturecraft_core::TextureSet::new("Tiles", 0, block);
+        set.uv_tiles = vec![1001, 1002, 1011, 1012];
+        set.tile_resolutions.insert(1012, block / 2);
+        let (composite, gbuffer) = setup(|x| if x < block - 2 { 1.0 } else { 0.0 });
+        let mut pickup = Pickup::new(PickupMode::Smudge { strength: 1.0 }, composite, gbuffer.clone(), [Channel::Roughness]);
+        pickup.set_uv_layout(set.block_scales());
+        let mut canvas = StrokeCanvas::new(TILE, TILE);
+        canvas.pickup = Some(pickup);
+
+        let part = |x, y, radius, clip| UvStamp {
+            clip: Some(clip),
+            center: Vec2::new(x, y) / TILE as f32,
+            radius: radius / TILE as f32,
+            angle: 0.0,
+            flow: 1.0,
+            hardness: 1.0,
+            seed: 0,
+            source: None,
+        };
+        let left = |x| part(x, 16.0, 8.0, [0, 0, block, block]);
+        let right = |x| part(x, 8.0, 4.0, [block, 0, block + block / 2, block / 2]);
+        let shape = Shape::new(BrushAlpha::Round, None, None, Default::default());
+
+        rasterize_uv_smudge(&mut canvas, &gbuffer, shape, None, [left(30.0), right(31.0)]);
+        rasterize_uv_smudge(&mut canvas, &gbuffer, shape, None, [left(32.0), right(32.0)]);
+
+        let carried = &canvas.pickup.unwrap().values[&Channel::Roughness];
+        assert!(carried.get(31, 17)[0] > 0, "left part picks up the white source");
+        assert!(canvas.alpha.get(32, 8)[0] > 0, "right part deposits at the seam");
+        assert_eq!(carried.get(32, 8)[0], 0, "right part reads the earlier black source");
     }
 
     #[test]

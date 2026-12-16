@@ -882,28 +882,31 @@ impl Session {
     /// sets can draw directly from the 3D mesh, without an extra buffer.
     pub fn uv_view_vertices(&self) -> Option<Vec<[f32; 4]>> {
         let sets = &self.doc.project.texture_sets;
-        if !sets.iter().any(|set| !set.tile_resolutions.is_empty()) {
+        if !sets.iter().any(TextureSet::has_mixed_tile_sizes) {
             return None;
         }
 
         let mut vertices: Vec<_> = (0..self.mesh.positions.len())
-            .map(|i| {
-                let uv = self.mesh.uvs.get(i).copied().unwrap_or_default();
+            .map(|index| {
+                let uv = self.mesh.uvs.get(index).copied().unwrap_or_default();
                 [uv.x, uv.y, uv.x, uv.y]
             })
             .collect();
-        let mut done = BTreeSet::new();
+
+        let mut mapped_materials = BTreeSet::new();
         for set in sets {
             let Some(grid) = set.tile_grid() else { continue };
-            if !done.insert(set.material) || set.tile_resolutions.is_empty() {
+
+            if !mapped_materials.insert(set.material) || !set.has_mixed_tile_sizes() {
                 continue;
             }
 
-            // Packing may duplicate vertices shared by materials, but keeps triangle order.
-            for t in self.mesh.triangles_of(set.material) {
-                let (Some(packed), Some(original)) = (self.mesh.tri(t), self.source.tri(t)) else { continue };
-                for (i, j) in packed.into_iter().zip(original) {
-                    if let (Some(vertex), Some(uv)) = (vertices.get_mut(i), self.source.uvs.get(j)) {
+            // Atlas packing may duplicate shared vertices while preserving triangle order
+            for triangle in self.mesh.triangles_of(set.material) {
+                let (Some(packed), Some(original)) = (self.mesh.tri(triangle), self.source.tri(triangle)) else { continue };
+
+                for (packed_index, source_index) in packed.into_iter().zip(original) {
+                    if let (Some(vertex), Some(uv)) = (vertices.get_mut(packed_index), self.source.uvs.get(source_index)) {
                         let [x, y] = grid.to_atlas(uv.to_array());
                         vertex[0] = x;
                         vertex[1] = y;
@@ -1186,8 +1189,14 @@ impl Session {
     /// resolutions) between `before` and the current project, map the mesh's UVs into the new
     /// atlas and rebuild those sets' caches.
     fn follow_uv_layouts(&mut self, before: &Project) -> Result<()> {
-        let layout = |p: &Project, ts: usize| p.texture_sets.get(ts).map(uv_layout);
-        let changed: Vec<usize> = (0..self.doc.project.texture_sets.len()).filter(|ts| layout(before, *ts) != layout(&self.doc.project, *ts)).collect();
+        let changed: Vec<usize> = self
+            .doc
+            .project
+            .texture_sets
+            .iter()
+            .enumerate()
+            .filter_map(|(index, set)| before.texture_sets.get(index).is_none_or(|old| !same_uv_layout(old, set)).then_some(index))
+            .collect();
         let new_layout = !changed.is_empty() || before.texture_sets.len() != self.doc.project.texture_sets.len();
         let mesh = if new_layout { tiled_mesh(&self.source, &self.doc.project) } else { self.mesh.clone() };
 
@@ -1202,7 +1211,6 @@ impl Session {
         if changed.contains(&self.ts())
             && let (Some(old), Some(new)) = (before.texture_sets.get(self.ts()), self.doc.project.texture_sets.get(self.ts()))
             && old.uv_tiles == new.uv_tiles
-            && uv_layout(old) != uv_layout(new)
         {
             let (old, new) = (old.block_scales(), new.block_scales());
             let remap = |uv| new.atlas_uv(old.view_uv(uv, uv));
@@ -2069,9 +2077,18 @@ pub(crate) fn detect_uv_tiles(mesh: &Mesh, m: usize, mode: Option<bool>, log: &m
     }
 }
 
-/// Where texture set `t`'s UV tiles sit in its atlas (the mesh maps its UVs by this).
-pub(crate) fn uv_layout(t: &TextureSet) -> (usize, Vec<(u32, f32)>) {
-    (t.material, t.uv_tiles.iter().map(|u| (*u, t.tile_scale(*u))).collect())
+/// Whether the mesh can keep its packed UV coordinates after a texture set edit.
+pub(crate) fn same_uv_layout(before: &TextureSet, after: &TextureSet) -> bool {
+    if before.material != after.material || before.uv_tiles != after.uv_tiles {
+        return false;
+    }
+
+    if before.resolution == after.resolution && before.tile_resolutions == after.tile_resolutions {
+        return true;
+    }
+
+    // A proportional resize preserves the UVs even when the block size changes
+    before.block_scales().layout().2 == after.block_scales().layout().2
 }
 
 pub(crate) fn next_mesh_id() -> u64 {

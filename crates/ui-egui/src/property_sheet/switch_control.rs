@@ -1,6 +1,7 @@
 use egui::{Align2, Color32, CornerRadius, FontId, Painter, Rect, Response, Role, Sense, Stroke, StrokeKind, WidgetInfo, pos2, vec2};
 
 use super::{CONTROL_RADIUS, PropertySheet, ROW_HEIGHT, ROW_PICTURE_AIR, ROW_PICTURE_SIZE, RowLead, SMALL_TEXT_SIZE, TEXT_SIZE};
+use crate::i18n::trf;
 use crate::theme::semibold;
 
 /// Draws a picture row's picture into its square
@@ -18,6 +19,10 @@ const SEGMENT_AIR: f32 = 12.0;
 
 /// How far the chosen segment sits inside the switch's box
 const SEGMENT_INSET: f32 = 2.0;
+
+/// The radius and corner inset of the modified marker in a switch
+const SEGMENT_MARK_RADIUS: f32 = 2.0;
+const SEGMENT_MARK_INSET: f32 = 5.0;
 
 /// Corner radius of a switch's box
 const SWITCH_RADIUS: u8 = 6;
@@ -118,9 +123,9 @@ impl PropertySheet<'_> {
     }
 
     /// A boxed switch across the whole panel; the chosen word takes its colours from `tints` (several colours split the word between them)
-    pub(crate) fn wide_switch(&mut self, options: &[&str], selected: usize, tints: &[&[Color32]]) -> Option<usize> {
+    pub(crate) fn wide_switch(&mut self, options: &[&str], selected: usize, tints: &[&[Color32]], modified: &[bool]) -> Option<usize> {
         let control = self.wide_row();
-        self.segments(control, options, selected, |index| tints.get(index).copied().unwrap_or_default(), None)
+        self.segments_with_marks(control, options, selected, |index| tints.get(index).copied().unwrap_or_default(), None, modified)
     }
 
     /// A row's control box, `CONTROL_HEIGHT` tall, from the left padding to the right one
@@ -146,6 +151,18 @@ impl PropertySheet<'_> {
         tints: impl Fn(usize) -> &'t [Color32],
         picture: Option<SegmentPicture<'_>>,
     ) -> Option<usize> {
+        self.segments_with_marks(control, options, selected, tints, picture, &[])
+    }
+
+    fn segments_with_marks<'t>(
+        &mut self,
+        control: Rect,
+        options: &[&str],
+        selected: usize,
+        tints: impl Fn(usize) -> &'t [Color32],
+        picture: Option<SegmentPicture<'_>>,
+        modified: &[bool],
+    ) -> Option<usize> {
         let segment = control.width() / options.len().max(1) as f32;
         let tokens = self.tokens;
         self.ui.painter().rect(control, CornerRadius::same(SWITCH_RADIUS), tokens.field, Stroke::new(1.0, tokens.field_border), StrokeKind::Inside);
@@ -155,8 +172,13 @@ impl PropertySheet<'_> {
             let id = self.next_id();
             let response = self.ui.interact(rect, id, Sense::click());
             let on = index == selected;
-            response.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, on, *option));
+            let marked = modified.get(index).copied().unwrap_or(false);
+            response.widget_info(|| {
+                let label = if marked { trf("{channel}, modified", &[("channel", option)]) } else { (*option).to_owned() };
+                WidgetInfo::selected(Role::RadioButton, true, on, label)
+            });
             if response.clicked() && !on {
+                response.request_focus();
                 picked = Some(index);
             }
 
@@ -165,6 +187,9 @@ impl PropertySheet<'_> {
                 painter.rect_filled(rect.shrink(SEGMENT_INSET), CornerRadius::same(CONTROL_RADIUS), tokens.button);
             } else if response.hovered() {
                 painter.rect_filled(rect.shrink(SEGMENT_INSET), CornerRadius::same(CONTROL_RADIUS), tokens.row_hover);
+            }
+            if marked {
+                painter.circle_filled(rect.right_top() + vec2(-SEGMENT_MARK_INSET, SEGMENT_MARK_INSET), SEGMENT_MARK_RADIUS, tokens.text);
             }
 
             self.paint_control_focus(&response);

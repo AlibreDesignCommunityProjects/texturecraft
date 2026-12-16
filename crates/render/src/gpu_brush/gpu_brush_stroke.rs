@@ -135,7 +135,7 @@ impl GpuBrushStroke {
             let clip = stamp.clip.unwrap_or([0, 0, self.input.uv.width, self.input.uv.height]).map(|v| v as f32);
             let dab = Dab {
                 center: [center.x, center.y, 0.0, radius],
-                // A UV dab needs no surface normal. Use its four slots for the tile bounds.
+                // UV dabs reuse the normal's slots for tile bounds
                 normal: clip,
                 tangent: [cos, sin, 0.0, stamp.flow],
                 bitangent: [0.0, 0.0, 0.0, stamp.hardness],

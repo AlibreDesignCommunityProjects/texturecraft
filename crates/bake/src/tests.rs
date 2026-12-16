@@ -15,6 +15,48 @@ use texturecraft_geom::primitives;
 
 use super::*;
 
+fn paint_non_aligned_tile_seam(tiles: Vec<u32>, small_tile: u32, point: Vec2, texel: (usize, usize)) {
+    let mut set = texturecraft_core::TextureSet::new("Bake paint", 0, 256);
+    set.uv_tiles = tiles;
+    set.tile_resolutions.insert(small_tile, 128);
+    let mut map = BakePaintMap::constant(0.0).resized(16, 16).unwrap();
+
+    map.paint_tiles(&[point], 0.1, 1.0, 1.0, 0.5, &set.block_scales()).unwrap();
+
+    let (x, y) = texel;
+    assert_eq!(map.values[y * map.width as usize + x], 0.5, "one dab should reach the seam texel once");
+}
+
+#[test]
+fn bake_paint_dab_deposits_once_across_a_column_boundary() {
+    paint_non_aligned_tile_seam(vec![1001, 1002, 1003], 1003, Vec2::new(1.0 / 3.0, 0.5), (5, 8));
+}
+
+#[test]
+fn bake_paint_dab_deposits_once_across_a_row_boundary() {
+    paint_non_aligned_tile_seam(vec![1001, 1011, 1021], 1001, Vec2::new(0.5, 1.0 / 3.0), (8, 5));
+}
+
+#[test]
+fn bake_paint_has_equal_dab_density_along_both_axes_of_a_tile() {
+    let mut set = texturecraft_core::TextureSet::new("Bake paint", 0, 256);
+    set.uv_tiles = vec![1001, 1002];
+    set.tile_resolutions.insert(1002, 128);
+    let layout = set.block_scales();
+    let map = BakePaintMap::constant(0.0).resized(64, 32).unwrap();
+    let texel_center = |x: f32, y: f32| (Vec2::new(x, y) + Vec2::splat(0.5)) / Vec2::new(64.0, 32.0);
+    let start = texel_center(8.0, 8.0);
+    let mut across = map.clone();
+    let mut down = map;
+
+    across.paint_tiles(&[start, texel_center(24.0, 8.0)], 4.0 / 64.0, 1.0, 0.5, 0.25, &layout).unwrap();
+    down.paint_tiles(&[start, texel_center(8.0, 24.0)], 4.0 / 64.0, 1.0, 0.5, 0.25, &layout).unwrap();
+
+    let horizontal = across.sample(texel_center(16.0, 8.0));
+    let vertical = down.sample(texel_center(8.0, 16.0));
+    assert!(horizontal > 0.0 && (horizontal - vertical).abs() < 1e-6, "{horizontal} across, {vertical} down");
+}
+
 #[path = "test/bent_normal_space.rs"]
 mod bent_normal_space;
 

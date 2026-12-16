@@ -331,7 +331,7 @@ mod tests {
         }
 
         let uv = Arc::new(grid);
-        // A seam can fall inside a GPU work tile. The adjacent block must not receive the dab.
+        // Clip at atlas seams even inside a GPU work tile
         for clip in [None, Some([0, 0, TILE - 3, height])] {
             let input = BrushInput {
                 mesh: mesh.clone(),

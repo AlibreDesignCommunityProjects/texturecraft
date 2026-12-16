@@ -24,11 +24,13 @@
 mod environment_filter;
 mod paint_retry;
 mod prepared_environment;
+mod uv_pipelines;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod viewport_composite_tests;
 pub use environment_filter::EnvironmentFilter;
 use paint_retry::PaintRetry;
 pub use prepared_environment::PreparedEnvironment;
+use uv_pipelines::UvPipelines;
 
 use crate::cached_pipelines::CachedPipelines as _;
 use std::collections::{BTreeMap, HashMap};
@@ -81,10 +83,10 @@ pub(crate) fn camera_yaw(camera: &OrbitCamera) -> f32 {
 const SOLO_LIT_LAST_CHANNEL: u32 = 4;
 
 /// Bloom pyramid levels (1/2 .. 1/32 resolution).
-const BLOOM_LEVELS: u32 = 5;
+pub(crate) const BLOOM_LEVELS: usize = 5;
 /// Bright-pass threshold on the exposed scene value, and the glow gain at strength 1.
-const BLOOM_THRESHOLD: f32 = 1.0;
-const BLOOM_GAIN: f32 = 0.15;
+pub(crate) const BLOOM_THRESHOLD: f32 = 1.0;
+pub(crate) const BLOOM_GAIN: f32 = 0.15;
 /// Frames averaged by idle accumulation (temporal anti-aliasing).
 pub const TAA_SAMPLES: u32 = 16;
 /// Largest depth of field blur radius, as a fraction of the view height.
@@ -632,12 +634,6 @@ struct Geometry {
     ib: wgpu::Buffer,
     draws: Vec<(u32, u32, usize)>,
     triangles: usize,
-}
-
-struct UvPipelines {
-    surface: wgpu::RenderPipeline,
-    wire: wgpu::RenderPipeline,
-    missing_seam: wgpu::RenderPipeline,
 }
 
 struct MeshGpu {

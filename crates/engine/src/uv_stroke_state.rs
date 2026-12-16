@@ -16,7 +16,7 @@ fn stamp_step(settings: &BrushSettings, radius: f32) -> f32 {
 /// A 2D view stroke's progress: its last point, the distance carried to the next stamp and the stamps so far.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct UvStrokeState {
-    /// The last sample's texture coordinates (None before the first sample).
+    /// The last sample in 2D grid coordinates (None before the first sample).
     pub(crate) last: Option<Vec2>,
     /// Distance from the last stamp to the last sample, at most one stamp step.
     carry: f32,
@@ -83,18 +83,14 @@ impl UvStrokeState {
 /// Interpolate in the full 2D grid, then rasterize the part of each dab inside each
 /// touched tile at that tile's resolution. Limit the expanded batches even for large brushes.
 pub(crate) fn paint_tiles<E>(layout: &texturecraft_core::BlockScales, stamps: &[UvStamp], mut paint: impl FnMut(&[UvStamp]) -> Result<(), E>) -> Result<(), E> {
-    let (block, cols, scales) = layout.layout();
-    if scales.is_empty() {
+    if layout.layout().2.is_empty() {
         return paint(stamps);
     }
 
-    let rows = scales.len() as u32 / cols;
     let mut batch = Vec::new();
     for stamp in stamps {
-        let reach = stamp.radius * texturecraft_paint::Stamp::PLANAR_RADIUS_SCALE;
-        for (center, scale, bounds) in layout.dab_parts(stamp.center.to_array(), reach) {
-            let clip = std::array::from_fn(|i| (bounds[i] * (block * if i % 2 == 0 { cols } else { rows }) as f32).round() as u32);
-            batch.push(UvStamp { center: Vec2::from_array(center), radius: stamp.radius * scale, clip: Some(clip), ..*stamp });
+        for part in dab_parts(layout, *stamp) {
+            batch.push(part);
             if batch.len() == UV_STAMP_BATCH {
                 paint(&batch)?;
                 batch.clear();
@@ -105,7 +101,22 @@ pub(crate) fn paint_tiles<E>(layout: &texturecraft_core::BlockScales, stamps: &[
     if !batch.is_empty() {
         paint(&batch)?;
     }
+
     Ok(())
+}
+
+/// Emit the clipped atlas parts of one dab in a mixed-resolution layout.
+pub(crate) fn dab_parts(layout: &texturecraft_core::BlockScales, stamp: UvStamp) -> impl Iterator<Item = UvStamp> + '_ {
+    let (block, columns, scales) = layout.layout();
+    let rows = scales.len() as u32 / columns.max(1);
+    let width = (block * columns) as f32;
+    let height = (block * rows) as f32;
+    let reach = stamp.radius * texturecraft_paint::Stamp::PLANAR_RADIUS_SCALE;
+
+    layout.dab_parts(stamp.center.to_array(), reach).map(move |(center, scale, [left, top, right, bottom])| {
+        let clip = [left * width, top * height, right * width, bottom * height].map(|edge| edge.round() as u32);
+        UvStamp { center: Vec2::from_array(center), radius: stamp.radius * scale, clip: Some(clip), ..stamp }
+    })
 }
 
 #[cfg(test)]

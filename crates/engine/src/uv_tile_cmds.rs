@@ -152,9 +152,9 @@ pub(crate) fn relayout(doc: &mut Document, ts: usize, old: &TextureSet, log: &mu
     crate::layer_ops::map_set_images(doc, ts, |image, empty| remap_image(image, new_size, empty, &texel, &tiles, true));
     remap_bake_paint(doc, ts, old, &new, &map)?;
 
-    // Path handles live in the same packed coordinates as their rasterized preview.
-    if old.uv_tiles == new.uv_tiles && crate::session::uv_layout(old) != crate::session::uv_layout(&new) {
-        let (before, after) = (old.block_scales(), new.block_scales());
+    // Path handles use the same packed coordinates as their rasterized preview
+    let (before, after) = (old.block_scales(), new.block_scales());
+    if old.uv_tiles == new.uv_tiles && before.layout().2 != after.layout().2 {
         for (id, _) in doc.project.walk(ts) {
             let Some(layer) = doc.project.layers.get_mut(&id) else { continue };
             for effect in layer.mask.iter_mut().flat_map(|m| &mut m.effects).chain(&mut layer.content_effects) {
@@ -393,6 +393,53 @@ mod tests {
 
         s.tool.clone_source = Some(crate::session::CloneSource { uv: [0.25, 0.5], offset: Some([-0.375, 0.25]) });
         assert_eq!(s.clone_source_marker_uv(Some(Vec2::new(0.6875, 0.25))), Some(Vec2::new(0.375, 0.5)));
+    }
+
+    fn smudge_across_seam(session: &mut Session, white: (u32, u32), centers: [f32; 2]) -> &TileImage {
+        use texturecraft_geom::glam::Vec2;
+
+        paint_all(session, 0);
+        let set = &session.doc.project.texture_sets[0];
+        let layer = set.stack[0];
+        let size = set.size();
+        let image = session.doc.pixels.layer_mut(layer, Channel::BaseColor, size);
+        image.set(white.0, white.1, &[u16::MAX; 4]);
+
+        session.tool.tool = crate::Tool::Smudge;
+        session.tool.brush.size = 16.0 / (2.0 * size.0 as f32);
+        session.tool.brush.spacing = 0.125;
+        session.tool.brush.hardness = 1.0;
+        session.tool.smudge_strength = 1.0;
+        let layout = set.block_scales();
+        let points = centers.map(|x| Vec2::from_array(layout.atlas_uv([x / size.0 as f32, 0.5])));
+
+        session.stroke_uv_points(&points).unwrap();
+        session.doc.pixels.layer(layer, Channel::BaseColor).unwrap()
+    }
+
+    #[test]
+    fn equal_tile_overrides_preserve_smudge_across_the_seam() {
+        let mut session = udim_session();
+        for tile in [1001, 1002] {
+            execute(&mut session, "textureSet.tile.resolution", &json!({"tile": tile, "resolution": 128})).unwrap();
+        }
+
+        // Only the second dab reaches the neighboring tile
+        let image = smudge_across_seam(&mut session, (124, 64), [112.0, 116.0]);
+
+        assert!(image.get(128, 64)[0] > 0, "a uniform atlas carries the white pickup across the boundary");
+        assert!(session.uv_view_vertices().is_none(), "uniform tiles use the existing mesh buffer");
+    }
+
+    #[test]
+    fn mixed_tile_smudge_uses_the_previous_dab_at_the_seam() {
+        let mut session = udim_session();
+        execute(&mut session, "textureSet.tile.resolution", &json!({"tile": 1002, "resolution": 128})).unwrap();
+
+        let image = smudge_across_seam(&mut session, (249, 129), [252.0, 256.0]);
+
+        assert!(image.get(253, 129)[0] > 0, "the left tile deposited its white pickup");
+        assert_eq!(image.get(256, 64)[0], 0, "the right tile sampled black before the left tile's deposit");
     }
 
     /// Paint a constant value over every covered texel of layer `id` (base color).

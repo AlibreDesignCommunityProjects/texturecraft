@@ -16,8 +16,7 @@ pub struct TileDemand {
 }
 
 impl Session {
-    /// Atlas UV bounds come from the displayed 2D view. The live brush already has its
-    /// UV point or surface hit, including on meshes mapped into a tiled atlas.
+    /// Convert 2D view bounds and the live stroke's position into atlas tile priorities.
     pub fn tile_demand(&self, visible_uv: Option<[Vec2; 2]>) -> TileDemand {
         let ts = self.ts();
         let Some(cache) = self.caches.get(ts) else { return TileDemand::default() };
@@ -53,7 +52,7 @@ impl Session {
             let (lo, hi) = if scales.is_empty() {
                 (lo, hi)
             } else {
-                // A zoomed view can cross several blocks with different scale factors.
+                // The visible rectangle can span blocks with different scales
                 let side = Vec2::splat(block as f32) / size;
                 let first = (lo / side).floor().as_uvec2();
                 let last = (hi / side).ceil().as_uvec2();
