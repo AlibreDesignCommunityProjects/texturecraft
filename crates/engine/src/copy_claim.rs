@@ -40,6 +40,31 @@ pub struct CopyClaim {
 }
 
 impl CopyClaim {
+    /// Check for a writer without creating a claim file for a historical copy.
+    pub fn is_available(copy: &Path) -> io::Result<bool> {
+        let path = copy.with_extension(CLAIM_EXT);
+
+        // Only ordinary files can serve as writable claims
+        match path.symlink_metadata() {
+            Ok(metadata) if !metadata.is_file() => return Ok(false),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(true),
+            Err(error) => return Err(error),
+            Ok(_) => {}
+        }
+
+        let file = match File::open(path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(true),
+            Err(error) => return Err(error),
+        };
+
+        match file.try_lock_shared() {
+            Ok(()) => Ok(true),
+            Err(TryLockError::WouldBlock) => Ok(false),
+            Err(TryLockError::Error(error)) => Err(error),
+        }
+    }
+
     /// Claim the name of `copy`, making its folder if needed; None while another holder has it
     pub fn take(copy: &Path) -> io::Result<Option<Self>> {
         if let Some(folder) = copy.parent() {

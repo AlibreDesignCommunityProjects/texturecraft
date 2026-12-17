@@ -1,12 +1,14 @@
 //! After a run that did not close normally, a dialog offers the autosave copies it left that may hold work their saved
-//! projects lack: recover one, show it in its folder, or discard it. What is left unanswered is offered again
+//! projects lack: recover one, show it in its folder, or discard it. What is left unanswered is offered again. Opening
+//! a saved project offers its own such copies the same way
 
 use std::collections::HashSet;
 use std::path::Path;
 
 use egui::{Role, Ui, WidgetInfo};
 use serde_json::json;
-use texturecraft_engine::autosave_cmds::{AutosaveCopy, current_copy_version, recovery_copies};
+use texturecraft_engine::autosave_cmds::{AutosaveCopy, current_copy_version, newer_copies_of, recovery_copies};
+use texturecraft_engine::copy_claim::CopyClaim;
 use texturecraft_engine::session_marker::SessionMarker;
 
 use crate::autosave_name::project_stem;
@@ -38,8 +40,10 @@ pub(crate) struct AutosaveRecovery {
     page: usize,
     /// The row whose safest answer should take keyboard focus on the next frame
     focus_row: Option<usize>,
-    /// The copy being opened: the dialog says so for a frame before the app stops to read it
+    /// The copy about to load: the dialog announces it before starting the worker
     opening: Option<RecoveryOpening>,
+    /// The name of the saved project whose historical copies are listed
+    opened_project: Option<String>,
 }
 
 impl TextureCraftApp {
@@ -71,6 +75,8 @@ impl TextureCraftApp {
         if let Some(opened) = self.startup_autosave.take() {
             self.answer_recovery(&opened);
         }
+
+        self.offer_newer_copies();
     }
 
     /// Retry a failed startup marker before choosing and tagging an autosave
@@ -105,6 +111,22 @@ impl TextureCraftApp {
 
         recovery.focus(index.min(recovery.copies.len().saturating_sub(1)));
         true
+    }
+
+    /// Offer the autosave copies of the saved project just opened that may hold work its file lacks, as after an
+    /// interrupted run. The desktop app only: scripted runs never watch the sessions
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn offer_newer_copies(&mut self) {
+        let Some(project) = self.session.path.as_deref().filter(|_| self.session_recovery_enabled) else { return };
+
+        let folder = user_dir(crate::autosave_name::AUTOSAVE_DIR);
+        let own_run = self.session_marker.as_ref().map(SessionMarker::id);
+        let recovery = self.autosave_recovery.get_or_insert_with(|| AutosaveRecovery::new(Vec::new(), Vec::new()));
+        if let Err(error) = recovery.offer_project(&folder, Path::new(project), &self.session.doc.project.name, own_run) {
+            log::warn!("could not look for autosave copies of {project}: {error}");
+            self.toast(trf("Could not look for unsaved work: {error}", &[("error", &error)]), true);
+            self.announce_latest_toast();
+        }
     }
 
     /// Restore keyboard focus and announce an error after an attempted recovery
@@ -147,22 +169,90 @@ impl AutosaveRecovery {
         offered.shrink_to_fit();
         retire_answered(&mut markers, &offered);
 
-        let shared_names = shared_names(&offered);
-        Ok((!offered.is_empty()).then_some(Self {
-            markers,
-            copies: offered,
-            shared_names,
-            closed: false,
-            deleting: None,
-            page: 0,
-            focus_row: Some(0),
-            opening: None,
-        }))
+        Ok((!offered.is_empty()).then(|| Self::new(markers, offered)))
+    }
+
+    fn new(markers: Vec<SessionMarker>, copies: Vec<AutosaveCopy>) -> Self {
+        let shared_names = shared_names(&copies);
+        Self { markers, copies, shared_names, closed: false, deleting: None, page: 0, focus_row: Some(0), opening: None, opened_project: None }
+    }
+
+    fn offer_project(&mut self, folder: &Path, project: &Path, name: &str, own_run: Option<&str>) -> std::io::Result<()> {
+        let claimed: HashSet<&str> = self.markers.iter().map(SessionMarker::id).collect();
+        let listed: HashSet<&str> = self.copies.iter().filter(|copy| run_is_claimed(copy, &claimed)).map(|copy| copy.path.as_str()).collect();
+        let mut checked_runs = HashSet::new();
+        let mut new_markers = Vec::new();
+        let mut project_copies = Vec::new();
+        let mut focus_path = None;
+
+        for copy in newer_copies_of(folder, project)? {
+            if own_run.is_some() && copy.session.as_deref() == own_run {
+                continue;
+            }
+
+            if run_is_claimed(&copy, &claimed) {
+                // Only offer the rows still unanswered from an already claimed run
+                if listed.contains(copy.path.as_str()) {
+                    focus_path.get_or_insert_with(|| copy.path.clone());
+                }
+            } else if let Some(run) = copy.session.as_deref()
+                && SessionMarker::remains(folder, run)
+            {
+                if checked_runs.insert(run.to_owned())
+                    && let Some(marker) = SessionMarker::claim_run(folder, run)?
+                {
+                    focus_path.get_or_insert_with(|| copy.path.clone());
+                    new_markers.push(marker);
+                }
+            } else if CopyClaim::is_available(Path::new(&copy.path))? {
+                focus_path.get_or_insert_with(|| copy.path.clone());
+                project_copies.push(copy);
+            }
+        }
+
+        let has_project_copies = !project_copies.is_empty();
+        if !new_markers.is_empty() {
+            // Retirement needs every unanswered copy from the newly claimed runs
+            let new_runs = new_markers.iter().map(SessionMarker::id).collect();
+            let interrupted_copies = recovery_copies(folder, &new_runs)?;
+            retire_answered(&mut new_markers, &interrupted_copies);
+            project_copies.extend(interrupted_copies);
+        }
+
+        if focus_path.is_none() && listed.len() == self.copies.len() {
+            return Ok(());
+        }
+
+        if listed.is_empty() {
+            self.copies = project_copies;
+        } else {
+            // A different writer can reuse the path of a discarded interrupted copy
+            let replaced: HashSet<_> = project_copies.iter().map(|copy| copy.path.as_str()).filter(|path| listed.contains(path)).collect();
+            self.copies.retain(|copy| run_is_claimed(copy, &claimed) && !replaced.contains(copy.path.as_str()));
+            self.copies.splice(..0, project_copies);
+        }
+
+        self.markers.extend(new_markers);
+        self.opened_project = has_project_copies.then(|| name.to_owned());
+        self.shared_names = shared_names(&self.copies);
+        self.deleting = None;
+        self.opening = None;
+        if focus_path.is_some() {
+            self.closed = false;
+        }
+
+        self.focus(focus_path.and_then(|path| self.copies.iter().position(|copy| copy.path == path)).unwrap_or(0));
+
+        Ok(())
     }
 
     fn focus(&mut self, index: usize) {
         self.page = index / COPIES_PER_PAGE;
         self.focus_row = Some(index);
+    }
+
+    fn owns_run(&self, copy: &AutosaveCopy) -> bool {
+        self.markers.iter().any(|marker| Some(marker.id()) == copy.session.as_deref())
     }
 
     fn cancel_discard(&mut self) {
@@ -172,6 +262,10 @@ impl AutosaveRecovery {
             self.focus(index);
         }
     }
+}
+
+fn run_is_claimed(copy: &AutosaveCopy, claimed: &HashSet<&str>) -> bool {
+    copy.session.as_deref().is_some_and(|run| claimed.contains(run))
 }
 
 /// Find collisions across all pages once so a row keeps the same name as other copies are answered
@@ -282,7 +376,11 @@ pub(crate) fn show(app: &mut TextureCraftApp, ctx: &egui::Context) {
 
     // Leave the offered copies available while the user works in another project
     crate::windows::tool_dialog(ctx, DIALOG_ID, tr("Recover Unsaved Work"), &mut open).default_width(DIALOG_WIDTH_POINTS).show(ctx, |ui| {
-        ui.label(tr("TextureCraft did not close normally. These autosave copies may hold work your saved projects lack."));
+        match (&recovery.opened_project, recovery.markers.is_empty()) {
+            (Some(project), true) => ui.label(trf("These autosave copies of {name} may hold work its saved file lacks.", &[("name", project)])),
+            (Some(_), false) => ui.label(tr("These autosave copies may hold work your saved projects lack.")),
+            (None, _) => ui.label(tr("TextureCraft did not close normally. These autosave copies may hold work your saved projects lack.")),
+        };
         ui.separator();
 
         let pages = recovery.copies.len().div_ceil(COPIES_PER_PAGE);
@@ -414,7 +512,7 @@ fn answer(app: &mut TextureCraftApp, request: RecoveryRequest) {
     let Some(copy) = recovery.copies.get(index).cloned() else { return };
 
     if matches!(request, RecoveryRequest::Recover(_)) {
-        // Opening a project stops the app until it is read, so the dialog says what is happening first
+        // Announce the recovery before asking to save or starting the load
         let name = project_stem(&copy.name).to_owned();
         recovery.opening = Some(RecoveryOpening { path: copy.path, announced: false });
         app.toast(trf("Recovering {name}...", &[("name", &name)]), false);
@@ -422,7 +520,11 @@ fn answer(app: &mut TextureCraftApp, request: RecoveryRequest) {
         return;
     }
 
-    let Some(live_version) = checked_version(app, &copy, None) else { return };
+    let expected = match request {
+        RecoveryRequest::AskToDiscard(_) | RecoveryRequest::Discard(_) if !recovery.owns_run(&copy) => copy.version,
+        _ => None,
+    };
+    let Some(live_version) = checked_version(app, &copy, expected) else { return };
 
     let Some(recovery) = &mut app.autosave_recovery else { return };
     match request {
@@ -461,7 +563,8 @@ fn open_copy(app: &mut TextureCraftApp) {
     // Return to this row if the unsaved-changes question is canceled
     recovery.focus(index);
 
-    if let Some(version) = checked_version(app, &copy, None) {
+    let expected = if recovery.owns_run(&copy) { None } else { copy.version };
+    if let Some(version) = checked_version(app, &copy, expected) {
         crate::windows::recover_path(app, copy, version);
     }
 }

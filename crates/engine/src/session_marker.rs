@@ -121,8 +121,17 @@ impl SessionMarker {
 
     /// Whether the run `id` still has its marker in `folder`: it is running, or it ended unexpectedly and is not
     /// finished with
-    pub(crate) fn remains(folder: &Path, id: &str) -> bool {
+    pub fn remains(folder: &Path, id: &str) -> bool {
         valid_id(id) && folder.join(format!("{id}.{MARKER_EXT}")).is_file()
+    }
+
+    /// Take one interrupted run's marker if it is still present and available.
+    pub fn claim_run(folder: &Path, id: &str) -> io::Result<Option<Self>> {
+        if !valid_id(id) {
+            return Ok(None);
+        }
+
+        Self::claim(folder.join(format!("{id}.{MARKER_EXT}")))
     }
 
     /// The id this run's autosave records carry

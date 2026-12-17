@@ -8,7 +8,8 @@ use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use serde_json::Value;
+use serde_json::{Value, json};
+use texturecraft_engine::copy_claim::CopyClaim;
 
 use crate::{
     TextureCraftApp,
@@ -28,6 +29,15 @@ const LOAD_POLL_INTERVAL: Duration = Duration::from_millis(80);
 impl TextureCraftApp {
     /// Validate the request, then read it on a worker. The current session remains in the window.
     pub(crate) fn start_load(&mut self, params: Value, after: AfterLoad, remaining_paths: VecDeque<PathBuf>) -> bool {
+        self.start_load_with_claim(params, after, remaining_paths, None)
+    }
+
+    pub(crate) fn start_recovery_load(&mut self, path: &str, claim: CopyClaim) -> bool {
+        let after = AfterLoad::Open { path: path.into() };
+        self.start_load_with_claim(json!({"path": path}), after, VecDeque::new(), Some(claim))
+    }
+
+    fn start_load_with_claim(&mut self, params: Value, after: AfterLoad, remaining_paths: VecDeque<PathBuf>, claim: Option<CopyClaim>) -> bool {
         if self.loading() {
             self.toast(tr("A project is already loading"), true);
             return false;
@@ -59,7 +69,11 @@ impl TextureCraftApp {
 
         // A canceled worker drops its result before signaling completion
         let finished = crate::spawn_worker("texturecraft-load", move || {
-            let _ = sender.send(task.run());
+            let result = task.run();
+
+            // The copy must remain claimed until the worker finishes reading it
+            drop(claim);
+            let _ = sender.send(result);
         });
         if matches!(&after, AfterLoad::Create(_)) {
             self.ui.windows.new_project = false;
@@ -137,6 +151,7 @@ impl TextureCraftApp {
                     AfterLoad::Open { path } => {
                         crate::windows::remember(self, &path);
                         self.ui.mode = Mode::Painting;
+                        self.offer_newer_copies();
                     }
                     AfterLoad::Create(form) => {
                         self.ui.new_project = *form;

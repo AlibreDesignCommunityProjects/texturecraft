@@ -91,7 +91,7 @@ impl TextureCraftApp {
         let saved_path = absolute(Path::new(saved));
         let stem = saved_path.file_stem().map_or_else(|| self.session.doc.project.name.clone(), |stem| stem.to_string_lossy().into_owned());
         let key = saved_path.as_os_str().as_encoded_bytes();
-        let own = self.session_marker.as_ref().map(|marker| marker.id());
+        let own_run = self.session_marker.as_ref().map(|marker| marker.id());
         let suffixes = (0..MAX_COPY_NAMES).map(|attempt| copy_suffix(key, attempt)).chain(std::iter::once_with(|| new_suffix(self.session.project_id)));
 
         let mut claim_error = None;
@@ -99,9 +99,9 @@ impl TextureCraftApp {
             let copy = folder.join(file_name(&stem, suffix));
             let legacy_project = (attempt == 0).then_some(saved_path.as_path());
 
-            // Hold the name before checking which run wrote the copy
+            // Hold the name while checking whether the earlier copy needs to stay
             match CopyClaim::take(&copy) {
-                Ok(Some(lock)) if !held_by_another_run(&copy, own, legacy_project) => {
+                Ok(Some(lock)) if !held_by_another_run(&copy, own_run, legacy_project) => {
                     self.autosave_claim = Some(AutosaveClaim::new(&self.session, saved, lock));
                     return Ok(copy);
                 }
@@ -343,6 +343,24 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
+    fn a_link_at_the_saved_path_does_not_cover_a_legacy_copy() {
+        let folder = tempfile::tempdir().unwrap();
+        let saved = folder.path().join("hero.tcraft");
+        let preferred = folder.path().join(file_name("hero", hash(saved.as_os_str().as_encoded_bytes())));
+        let other = folder.path().join("other.tcraft");
+        std::fs::File::create(&preferred).unwrap().set_modified(std::time::SystemTime::UNIX_EPOCH).unwrap();
+        std::fs::File::create(&other).unwrap();
+        std::os::unix::fs::symlink(&other, &saved).unwrap();
+        let mut app = app(project("hero"));
+        app.session.path = Some(saved.to_str().unwrap().to_owned());
+
+        let next = app.autosave_path(folder.path()).unwrap();
+
+        assert_ne!(next, preferred, "the newer file at the link target could be a different project");
+    }
+
+    #[test]
     fn a_saved_project_leaves_a_copy_with_an_unknown_origin_alone() {
         for origin in ["missing", "damaged", "directory", "unknown"] {
             let folder = tempfile::tempdir().unwrap();
@@ -479,6 +497,35 @@ mod tests {
             marker.retire().unwrap();
         }
         assert_eq!(saved_app().autosave_path(folder.path()).unwrap(), left, "the name is free once that run is finished with");
+    }
+
+    #[test]
+    fn a_saved_projects_newer_copy_survives_the_next_runs_autosave() {
+        use std::time::{Duration, SystemTime};
+
+        let folder = tempfile::tempdir().unwrap();
+        let saved = folder.path().join("hero.tcraft");
+        let saved_file = std::fs::File::create(&saved).unwrap();
+        saved_file.set_modified(SystemTime::now() - Duration::from_secs(3600)).unwrap();
+        let saved_app = || {
+            let mut app = app(project("hero"));
+            app.session.path = Some(saved.to_str().unwrap().to_owned());
+            app
+        };
+        let previous = saved_app().autosave_path(folder.path()).unwrap();
+        let finished = SessionMarker::start(folder.path()).unwrap();
+        std::fs::write(&previous, b"earlier unsaved work").unwrap();
+        record_origin(&previous, Some(&saved), Some(finished.id())).unwrap();
+        finished.retire().unwrap();
+
+        let later = saved_app().autosave_path(folder.path()).unwrap();
+
+        assert_ne!(later, previous, "a new autosave preserves the earlier copy");
+        std::fs::write(later, b"unrelated later edit").unwrap();
+        assert_eq!(std::fs::read(&previous).unwrap(), b"earlier unsaved work");
+
+        saved_file.set_modified(SystemTime::now() + Duration::from_secs(3600)).unwrap();
+        assert_eq!(saved_app().autosave_path(folder.path()).unwrap(), previous, "a save of the original covers the earlier copy");
     }
 
     #[test]
