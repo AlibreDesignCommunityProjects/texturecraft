@@ -27,7 +27,11 @@ pub(crate) fn poll(app: &mut TextureCraftApp, ctx: &egui::Context) {
         app.auto_rebake = AutoRebake { project: app.session.project_id, ..AutoRebake::default() };
     }
 
-    if app.ui.mode != state::Mode::Baking {
+    #[cfg(not(target_arch = "wasm32"))]
+    let loading = app.loading();
+    #[cfg(target_arch = "wasm32")]
+    let loading = false;
+    if app.ui.mode != state::Mode::Baking || loading || crate::bake_running::exit_pending(app) {
         app.auto_rebake.pending = None;
         return;
     }

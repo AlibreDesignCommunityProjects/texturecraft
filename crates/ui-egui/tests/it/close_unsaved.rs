@@ -233,6 +233,51 @@ fn a_bake_ending_while_asked_lets_the_action_go_on() {
 }
 
 #[test]
+fn control_cannot_start_a_new_bake_while_a_previous_stop_decision_is_pending() {
+    let mut h = harness(false);
+    start_a_long_bake(&mut h);
+    let ctx = h.ctx.clone();
+    texturecraft_ui_egui::menus::invoke(h.state_mut(), &ctx, "file.close");
+    h.run_steps(2);
+    assert!(h.state().ui.windows.bake_running.is_some());
+
+    let canceled = texturecraft_ui_egui::control::handle(h.state_mut(), &ctx, "ui.bake.cancel", &serde_json::Value::Null);
+    assert_eq!(canceled["ok"], true);
+    let start = texturecraft_ui_egui::control::handle(h.state_mut(), &ctx, "ui.bake.start", &serde_json::json!({"ts": [0]}));
+
+    assert_eq!(start["ok"], false, "{start}");
+    assert!(h.state().bake.is_none(), "the stop decision cannot transfer to another bake");
+    h.run_steps(3);
+    assert!(!h.state().session.project_open, "closing continues after the original bake ends");
+}
+
+#[test]
+fn control_cannot_start_a_new_bake_while_the_exit_is_waiting_on_unsaved_changes() {
+    let mut h = harness(true);
+    start_a_long_bake(&mut h);
+    request_close(&mut h);
+    h.run_steps(2);
+    h.get_by_label("Stop Bake and Quit").click();
+    h.run_steps(2);
+    assert_eq!(h.state().ui.windows.unsaved, Some(Unsaved::Quit));
+    let ctx = h.ctx.clone();
+    let params = serde_json::json!({"ts": [0]});
+
+    let start = texturecraft_ui_egui::control::handle(h.state_mut(), &ctx, "ui.bake.start", &params);
+
+    assert_eq!(start["ok"], false, "{start}");
+    assert!(h.state().bake.is_none());
+
+    h.get_by_label("Cancel").click();
+    h.run_steps(2);
+    let start = texturecraft_ui_egui::control::handle(h.state_mut(), &ctx, "ui.bake.start", &params);
+
+    assert_eq!(start["ok"], true, "{start}");
+    assert!(h.state().bake.is_some(), "baking is available again after dismissing the exit");
+    h.state_mut().cancel_bake();
+}
+
+#[test]
 fn a_close_waiting_on_a_bake_does_not_close_a_replacement_project() {
     let mut h = harness(false);
     start_a_long_bake(&mut h);
@@ -295,13 +340,16 @@ fn quitting_with_an_automatic_rebake_result_waiting_does_not_ask_to_save_it() {
     let set = &mut app.session.doc.project.texture_sets[0];
     set.bake.common.resolution = BakeResolution::R32;
     set.bake.maps.select([BakedMap::AmbientOcclusion]);
+
     app.start_bake(vec![0]);
     make_it_a_rebake(&mut h);
     h.step();
+
+    // Wait on the worker channels because other tests share the pool
     let running = h.state().bake.as_ref().and_then(|job| job.current.as_ref()).expect("the bake worker started");
-    // Block on the worker's own channels: other tests' bakes share its thread pool, so a busy runner can hold it for a long time
     let result = running.maps.recv().expect("the worker produced a map");
     drop(running.receiver.recv().expect("the worker completed").unwrap());
+
     let map_buffer = std::sync::Arc::downgrade(&result.data);
     let running = h.state_mut().bake.as_mut().and_then(|job| job.current.as_mut()).unwrap();
     running.finished.resolution = result.resolution;

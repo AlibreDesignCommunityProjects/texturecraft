@@ -1,8 +1,9 @@
 use egui::{Event, Key, Modifiers, PointerButton, Role};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
-use texturecraft_engine::Session;
+use serde_json::json;
 use texturecraft_engine::core::{BakeResolution, BakeSettings, BakedMap};
+use texturecraft_engine::{Session, execute, formats::MeshFile};
 use texturecraft_ui_egui::TextureCraftApp;
 use texturecraft_ui_egui::docking::Panel;
 use texturecraft_ui_egui::state::Mode;
@@ -139,6 +140,40 @@ fn loading_a_preset_replaces_only_the_range_and_keeps_inclusion_and_sync() {
 
     harness.state_mut().session.undo().unwrap();
 
+    assert_eq!(settings(&harness), before);
+}
+
+#[test]
+fn apply_to_all_copies_retained_settings_after_reimport_and_keeps_inclusion() {
+    let mut harness = four_sets();
+    let session = &mut harness.state_mut().session;
+    let larger = OBJS.replace("v 1 0 0", "v 180 0 0").replace("v 0 1 0", "v 0 180 0");
+    session.reimport_mesh(Some(MeshFile { name: "large.obj".into(), bytes: larger.into_bytes(), warnings: Vec::new() }), false).unwrap();
+    let patch = json!({"maps": {"curvature": {"parameters": {"mesh": {"relative_to_bounding_box": false, "sampling_radius": 50.0}}}}});
+    execute(session, "bake.settings", &json!({"ts": 0, "exactTargets": true, "patch": patch})).unwrap();
+    session.reimport_mesh(Some(MeshFile { name: "small.obj".into(), bytes: OBJS.as_bytes().to_vec(), warnings: Vec::new() }), false).unwrap();
+    session.doc.project.texture_sets[1].bake.sync.common = false;
+    assert!(session.bake_distance_limits().sampling_radius(false) < 50.0);
+    let patch = json!({"maps": {"curvature": {"parameters": {"mesh": {"sampling_radius": 49.0}}}}});
+    assert!(execute(session, "bake.settings", &json!({"ts": 0, "exactTargets": true, "patch": patch})).is_err());
+    harness.run_steps(3);
+    select(&mut harness, 0, Modifiers::NONE);
+    let before = settings(&harness);
+    assert_eq!(before[0].maps.curvature.parameters.mesh.sampling_radius, 50.0);
+
+    click(&mut harness, Role::Button, "Presets");
+    click(&mut harness, Role::Button, "Apply to All Texture Sets");
+
+    let mut expected = before.clone();
+    for set in &mut expected {
+        let inclusion = set.common.is_enabled;
+        let sync = set.sync.clone();
+        set.clone_from(&before[0]);
+        set.common.is_enabled = inclusion;
+        set.sync = sync;
+    }
+    assert_eq!(settings(&harness), expected, "the retained radius and map settings reach every set");
+    harness.state_mut().session.undo().unwrap();
     assert_eq!(settings(&harness), before);
 }
 

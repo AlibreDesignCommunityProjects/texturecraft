@@ -351,12 +351,91 @@ fn a_drop_can_queue_images_after_opening_a_project() {
 
     h.input_mut().dropped_files = [rejected, project_path, accepted].map(dropped_path::handle).into();
     h.run_steps(3);
+    super::project_loading::settle(&mut h);
 
     assert_eq!(h.state().session.doc.project.name, "Opened");
     assert!(h.query_by_label("rejected.png").is_none());
     assert!(h.query_by_label("accepted.png").is_some());
     assert_eq!(h.query_all_by_label("No project is open").count(), 1);
     assert_eq!(h.query_all_by_label("Queued 1 file for import").count(), 1);
+}
+
+#[test]
+fn a_drop_of_two_projects_and_an_image_opens_both_in_order_and_queues_the_image_in_the_last() {
+    let dir = TempDir::new("import-resources-drop-two-projects");
+    let image = png(&dir, "last.png");
+    let mut paths = Vec::new();
+    for name in ["First", "Second"] {
+        let path = dir.join(format!("{name}.tcraft"));
+        let project = Session::new_project(name, texturecraft_engine::geom::primitives::cube(1.0), "builtin:cube", None, 128).unwrap();
+        std::fs::write(&path, project.to_project_bytes().unwrap()).unwrap();
+        paths.push(path);
+    }
+    let mut h = app();
+    h.state_mut().session.modified = false;
+
+    h.hover_at(egui::pos2(800.0, 480.0));
+    h.run_steps(1);
+    h.input_mut().dropped_files = [paths[0].clone(), paths[1].clone(), image].map(dropped_path::handle).into();
+    h.run_steps(3);
+    super::project_loading::settle(&mut h);
+
+    assert_eq!(h.state().session.doc.project.name, "Second", "the second project opens after the first, as it did when opening was instant");
+    assert!(h.query_by_label("last.png").is_some(), "the image waits for the project that opens last");
+}
+
+#[test]
+fn a_drop_waiting_for_discard_confirmation_keeps_its_image_with_the_open_request() {
+    let dir = TempDir::new("import-resources-drop-confirm");
+    let image = png(&dir, "next.png");
+    let path = dir.join("Next.tcraft");
+    let project = Session::new_project("Next", texturecraft_engine::geom::primitives::cube(1.0), "builtin:cube", None, 128).unwrap();
+    std::fs::write(&path, project.to_project_bytes().unwrap()).unwrap();
+    let mut h = app();
+    h.state_mut().session.modified = true;
+    let original = h.state().session.project_id;
+
+    h.input_mut().dropped_files = [path, image].map(dropped_path::handle).into();
+    h.run_steps(3);
+
+    assert_eq!(h.state().session.project_id, original);
+    assert!(h.state().ui.windows.import_resources.is_none());
+
+    h.get_by_label("Don't save").click();
+    h.run_steps(3);
+    super::project_loading::settle(&mut h);
+
+    assert_eq!(h.state().session.doc.project.name, "Next");
+    assert!(h.query_by_label("next.png").is_some());
+}
+
+#[test]
+fn a_project_dropped_with_an_image_waits_for_the_running_bake_decision() {
+    let dir = TempDir::new("drop-project-during-bake");
+    let image = png(&dir, "after-bake.png");
+    let path = dir.join("Next.tcraft");
+    let project = Session::new_project("Next", texturecraft_engine::geom::primitives::cube(1.0), "builtin:cube", None, 128).unwrap();
+    std::fs::write(&path, project.to_project_bytes().unwrap()).unwrap();
+    let mut h = app();
+    h.state_mut().session.modified = false;
+    let original = h.state().session.project_id;
+    super::close_unsaved::start_a_long_bake(&mut h);
+
+    h.input_mut().dropped_files = [path, image].map(dropped_path::handle).into();
+    h.run_steps(3);
+
+    assert!(!h.state().loading(), "the dropped project must wait for the bake decision");
+    assert_eq!(h.state().session.project_id, original);
+    assert!(h.state().bake.is_some());
+    assert!(h.get_by_label("Keep Baking").is_focused());
+
+    h.get_by_label("Stop Bake and Open").click();
+    h.step();
+    super::project_loading::settle(&mut h);
+
+    assert_eq!(h.state().session.doc.project.name, "Next");
+    assert!(h.state().bake.is_none());
+    assert!(h.query_by_label("after-bake.png").is_some(), "the rest of the drop waits for the new project");
 }
 
 #[test]
@@ -376,6 +455,7 @@ fn dropped_images_belong_to_the_project_open_at_their_position_in_the_drop() {
     h.run_steps(1);
     h.input_mut().dropped_files = files.into();
     h.run_steps(3);
+    super::project_loading::settle(&mut h);
 
     assert_eq!(h.state().session.doc.project.name, "Replacement");
     assert!(h.query_by_label("previous.png").is_none());

@@ -1281,6 +1281,11 @@ impl Session {
         }
     }
 
+    /// The generation of saved data, independent of viewport and tool changes.
+    pub fn saved_data_revision(&self) -> u64 {
+        self.save_revision
+    }
+
     /// Mark saved data changed without invalidating the texture sets.
     pub fn mark_modified(&mut self) {
         self.modified = true;

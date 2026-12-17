@@ -15,6 +15,13 @@ const PROGRESS_WIDTH: f32 = 280.0;
 /// Why an agent or the control channel may not replace the open project now
 pub(crate) const BAKE_RUNNING: &str = "a bake is running, which this would stop: cancel it first (ui.bake.cancel), or ask the person";
 
+pub(crate) const EXIT_PENDING: &str = n_("Answer the project exit prompt before starting another bake");
+
+/// Whether the current project is waiting for a decision about leaving.
+pub(crate) fn exit_pending(app: &TextureCraftApp) -> bool {
+    app.prompt_project_id == app.session.project_id && (app.ui.windows.bake_running.is_some() || app.ui.windows.unsaved.is_some())
+}
+
 /// Whether a bake the person started runs; an automatic rebake is not one
 pub(crate) fn holds_project(app: &TextureCraftApp) -> bool {
     app.bake.as_ref().is_some_and(|job| job.rebake.is_none())

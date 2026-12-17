@@ -57,6 +57,50 @@ fn settings_patch_validates_every_target_before_changing_any() {
 }
 
 #[test]
+fn flat_map_maximum_cannot_invert_a_later_sets_ray_interval() {
+    let mut session = session();
+    let before = session.doc.project.clone();
+    let history = session.history_labels();
+    let params = json!({"ts": "all", "maxDistance": 0.5, "ao": {"maxDistance": 0.1}});
+
+    let error = execute(&mut session, "bake.settings", &params).unwrap_err();
+
+    assert!(error.to_string().contains("minimum occluder distance"), "{error}");
+    assert_eq!(session.doc.project, before);
+    assert_eq!(session.history_labels(), history);
+}
+
+#[test]
+fn a_bake_rejects_an_inverted_interval_even_on_an_unchecked_map() {
+    let mut session = session();
+    let before = session.doc.project.clone();
+    let params = json!({"ts": "all", "resolution": 16, "cpu": true, "maps": ["opacity"], "maxDistance": 0.1});
+
+    let error = execute(&mut session, "bake.run", &params).unwrap_err();
+
+    assert!(error.to_string().contains("minimum occluder distance"), "{error}");
+    assert_eq!(session.doc.project, before);
+    assert!(session.bake_log.maps.is_empty());
+}
+
+#[test]
+fn a_cage_edit_ignores_legacy_ray_intervals_outside_common_sync() {
+    let mut session = session();
+    execute(&mut session, "bake.sync", &json!({"group": "common", "ts": [0]})).unwrap();
+
+    // Earlier versions could save a flat maximum below the retained minimum
+    let other = &mut session.doc.project.texture_sets[1].bake;
+    other.maps.ao.parameters.rays.max_distance = 0.1;
+    let unchanged = other.clone();
+    let previous = cage(&session).max_frontal;
+
+    execute(&mut session, "bake.settings", &json!({"ts": 0, "patch": {"cage": {"max_frontal": 0.03}}})).unwrap();
+
+    assert!(cage(&session).max_frontal > previous);
+    assert_eq!(session.doc.project.texture_sets[1].bake, unchanged);
+}
+
+#[test]
 fn settings_patch_rejects_unknown_fields_and_invalid_shapes() {
     let mut session = session();
     let before = session.doc.project.clone();
@@ -153,6 +197,52 @@ fn mesh_sized_occluder_and_sampling_limits_in_scene_units() {
 
     let maps = &session.doc.project.texture_sets[0].bake.maps;
     assert_eq!((maps.ao.parameters.rays.max_distance, maps.curvature.parameters.mesh.sampling_radius), (50.0, 5.0));
+}
+
+#[test]
+fn ray_unit_switch_validates_the_effective_flat_maximum_for_each_map() {
+    let mut session = session_with_longest_side(180.0);
+    let scene_rays = json!({"relative_to_bounding_box": false, "min_distance": 0.25, "max_distance": 50.0});
+    let mut patch = json!({"maps": {}});
+    for map in ["ao", "thickness", "bent_normal"] {
+        patch["maps"][map] = json!({"parameters": {"rays": scene_rays}});
+    }
+    execute(&mut session, "bake.settings", &json!({"ts": "all", "patch": patch})).unwrap();
+    for map in ["ao", "thickness", "bent_normal"] {
+        patch["maps"][map]["parameters"]["rays"] = json!({"relative_to_bounding_box": true});
+    }
+
+    execute(
+        &mut session,
+        "bake.settings",
+        &json!({"ts": 0, "patch": patch, "maxDistance": 0.75, "ao": {"maxDistance": 0.5}, "bentNormal": {"maxDistance": 1.5}}),
+    )
+    .unwrap();
+
+    for set in &session.doc.project.texture_sets {
+        let maps = &set.bake.maps;
+        for (rays, expected) in [(maps.ao.parameters.rays, 0.5), (maps.thickness.parameters.rays, 0.75), (maps.bent_normal.parameters.rays, 1.5)] {
+            assert!(rays.relative_to_bounding_box);
+            assert_eq!(rays.max_distance, expected);
+        }
+    }
+}
+
+#[test]
+fn ray_unit_switch_rejects_missing_or_incompatible_flat_maximums_atomically() {
+    let mut session = session_with_longest_side(180.0);
+    let scene = json!({"maps": {"ao": {"parameters": {"rays": {"relative_to_bounding_box": false, "min_distance": 0.25, "max_distance": 50.0}}}}});
+    execute(&mut session, "bake.settings", &json!({"ts": "all", "patch": scene})).unwrap();
+    let patch = json!({"maps": {"ao": {"parameters": {"rays": {"relative_to_bounding_box": true}}}}});
+    let before = session.doc.project.clone();
+    let history = session.history_labels();
+
+    for (maximum, expected) in [(json!(null), "maximum occluder distance"), (json!(1e100), "maximum occluder distance"), (json!(0.125), "must not exceed")] {
+        let error = execute(&mut session, "bake.settings", &json!({"ts": 0, "patch": patch, "ao": {"maxDistance": maximum}})).unwrap_err();
+        assert!(error.to_string().contains(expected), "{error}");
+        assert_eq!(session.doc.project, before);
+        assert_eq!(session.history_labels(), history);
+    }
 }
 
 #[test]
@@ -301,6 +391,25 @@ fn a_synced_curvature_unit_switch_clamps_the_partners_own_radius() {
 }
 
 #[test]
+fn a_bake_propagates_an_explicit_radius_that_matches_the_targets_previous_number() {
+    let mut session = session_with_longest_side(180.0);
+    for (ts, radius) in [(0, 2.0), (1, 50.0)] {
+        let patch = json!({"maps": {"curvature": {"parameters": {"mesh": {"relative_to_bounding_box": false, "sampling_radius": radius}}}}});
+        execute(&mut session, "bake.settings", &json!({"ts": ts, "exactTargets": true, "patch": patch})).unwrap();
+    }
+    let patch = json!({"maps": {"curvature": {"parameters": {"mesh": {"relative_to_bounding_box": true, "sampling_radius": 2.0}}}}});
+
+    let result = execute(&mut session, "bake.run", &json!({"ts": 0, "resolution": 16, "maps": ["opacity"], "cpu": true, "patch": patch})).unwrap();
+
+    assert_eq!(result["baked"], json!([0]));
+    for set in &session.doc.project.texture_sets {
+        let mesh = set.bake.maps.curvature.parameters.mesh;
+        assert!(mesh.relative_to_bounding_box);
+        assert_eq!(mesh.sampling_radius, 2.0);
+    }
+}
+
+#[test]
 fn a_synced_partner_converts_its_own_cage_distances_when_the_unit_switches() {
     let mut session = session_with_longest_side(180.0);
     for (set, rear) in [(0, 0.0), (1, 0.01)] {
@@ -313,6 +422,42 @@ fn a_synced_partner_converts_its_own_cage_distances_when_the_unit_switches() {
     let partner = session.doc.project.texture_sets[1].bake.cage;
     assert!(!partner.relative_to_bounding_box, "the partner shares the switch");
     assert!((partner.max_rear - 0.01 * 180.0).abs() < 1e-3, "the partner's rear cage stays where it was: {}", partner.max_rear);
+}
+
+#[test]
+fn a_synced_partner_already_in_the_destination_unit_keeps_omitted_cage_distances() {
+    let mut session = session_with_longest_side(128.0);
+    let source = json!({"relative_to_bounding_box": true, "max_frontal": 0.015625, "max_rear": 0.03125});
+    let partner = json!({"max_frontal": 3.0, "max_rear": 1.0});
+    for (ts, cage) in [(0, source), (1, partner)] {
+        execute(&mut session, "bake.settings", &json!({"ts": ts, "exactTargets": true, "patch": {"cage": cage}})).unwrap();
+    }
+    let before = session.doc.project.texture_sets[1].bake.cage;
+
+    execute(&mut session, "bake.settings", &json!({"ts": 0, "patch": {"cage": {"relative_to_bounding_box": false}}})).unwrap();
+
+    assert!(!cage(&session).relative_to_bounding_box);
+    assert_eq!((cage(&session).max_frontal, cage(&session).max_rear), (2.0, 4.0));
+    assert_eq!(session.doc.project.texture_sets[1].bake.cage, before);
+}
+
+#[test]
+fn synced_sets_accept_distances_supplied_by_a_legacy_preset_when_units_change() {
+    let mut session = session_with_longest_side(128.0);
+    for (ts, distance) in [(0, 0.5), (1, 2.0)] {
+        execute(&mut session, "bake.settings", &json!({"ts": ts, "exactTargets": true, "maxFrontal": distance})).unwrap();
+    }
+    let target = &session.doc.project.texture_sets[0].bake;
+    let mut preset = target.clone();
+    preset.cage.relative_to_bounding_box = true;
+    preset.cage.max_rear = 0.5;
+    assert!(preset.cage.max_frontal > session.bake_distance_limits().cage(true));
+
+    execute(&mut session, "bake.settings", &json!({"ts": 0, "model": preset, "preserveEnabled": true, "preset": true})).unwrap();
+
+    for set in &session.doc.project.texture_sets {
+        assert_eq!(set.bake.cage, preset.cage);
+    }
 }
 
 #[test]

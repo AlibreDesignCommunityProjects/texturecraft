@@ -791,23 +791,24 @@ mod native {
 
     /// Open a project or a mesh file.
     pub fn open_path(path: &str) -> Result<Session> {
-        let p = Path::new(path);
+        const DEFAULT_MESH_RESOLUTION_PX: u32 = 2048;
+
         if ext_of(path) == PROJECT_EXT {
             let start = Instant::now();
-            let pf = texturecraft_formats::load_project(p).map_err(fe)?;
+            let project_file = texturecraft_formats::load_project(Path::new(path)).map_err(fe)?;
             let mut log = crate::SessionLog::new();
             log.performance(format!("CPU project archive read and decoded in {} ms", start.elapsed().as_millis()));
-            let mut s = Session::from_project_file(pf)?;
-            s.log.prepend(log);
-            s.path = Some(path.to_string());
-            s.modified = false;
-            Ok(s)
+            let mut session = Session::from_project_file(project_file)?;
+            session.log.prepend(log);
+            session.path = Some(path.to_string());
+            session.modified = false;
+            Ok(session)
         } else {
-            let f = read_mesh("file.open", path)?;
-            let mut s = Session::from_mesh_bytes(&f.name, &f.bytes, 2048, &stem_of(path))?;
-            s.doc.project.mesh_path = absolute(path);
-            s.log.warnings("Importer", f.warnings);
-            Ok(s)
+            let mesh_file = read_mesh("file.open", path)?;
+            let mut session = Session::from_mesh_source(&mesh_file.name, Cow::Owned(mesh_file.bytes), DEFAULT_MESH_RESOLUTION_PX, &stem_of(path), None, false)?;
+            session.doc.project.mesh_path = absolute(path);
+            session.log.warnings("Importer", mesh_file.warnings);
+            Ok(session)
         }
     }
 
@@ -821,6 +822,10 @@ mod native {
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::{absolute, open_path, read_mesh};
 #[cfg(not(target_arch = "wasm32"))]
+mod load_task;
+#[cfg(not(target_arch = "wasm32"))]
+pub use load_task::{LoadTask, adopt_loaded};
+#[cfg(not(target_arch = "wasm32"))]
 mod save_output;
 #[cfg(not(target_arch = "wasm32"))]
 mod save_target;
@@ -833,38 +838,14 @@ pub use {save_output::SaveOutput, save_task::SaveTask};
 /// mesh file `mesh`, remembering its path for Reimport mesh.
 #[cfg(not(target_arch = "wasm32"))]
 fn new_from_mesh(session: &mut Session, params: &Value) -> Result<Value> {
-    const DEFAULT_RESOLUTION_PX: u64 = 2048;
-
-    let path = native::path_param(params, "mesh", "file.new")?;
-    let template = crate::template_cmds::template_param(session, params, "file.new")?;
-    let resolution = u64p(params, "resolution").or(template.as_ref().map(|template| u64::from(template.resolution))).unwrap_or(DEFAULT_RESOLUTION_PX);
-    let name = strp(params, "name").map(str::to_string).unwrap_or_else(|| stem_of(path));
-    let uv_tiles = crate::commands::boolp(params, "uvTiles");
-    let rebuild_uvs = crate::commands::boolp(params, "rebuildUvs").unwrap_or(false);
-    let mesh_file = native::read_mesh("file.new", path)?;
-
-    let mut next =
-        Session::from_mesh_source(&mesh_file.name, Cow::Owned(mesh_file.bytes), u32::try_from(resolution).unwrap_or(0), &name, uv_tiles, rebuild_uvs)?;
-    next.doc.project.mesh_path = native::absolute(path);
-    next.log.warnings("Importer", mesh_file.warnings);
-    if crate::commands::boolp(params, "importCameras") == Some(false) {
-        next.doc.project.cameras.clear();
-    }
-    if let Some(template) = &template {
-        next.apply_template(template);
-    }
-
-    session.switch_to(next);
-
-    Ok(crate::inspect::session(session))
+    let next = session.load_task("file.new", params)?.run()?;
+    Ok(adopt_loaded(session, next))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn open(s: &mut Session, p: &Value) -> Result<Value> {
-    let path = native::path_param(p, "path", "file.open")?;
-    let next = native::open_path(path)?;
-    s.switch_to(next);
-    Ok(crate::inspect::session(s))
+fn open(session: &mut Session, params: &Value) -> Result<Value> {
+    let next = session.load_task("file.open", params)?.run()?;
+    Ok(adopt_loaded(session, next))
 }
 
 #[cfg(not(target_arch = "wasm32"))]

@@ -55,12 +55,14 @@ fn line_colors(tokens: &Tokens) -> (egui::Color32, egui::Color32) {
 
 /// What failed in the Baking Log's latest bake: the failed maps and the one set they belong to, or how many sets
 fn failed_text(app: &TextureCraftApp) -> Option<String> {
-    let failed: Vec<_> = app.session.bake_log.maps.iter().filter(|row| matches!(row.state, BakeMapState::Failed(_))).collect();
-    let first = failed.first()?;
-    let mut sets: Vec<usize> = failed.iter().map(|row| row.texture_set).collect();
+    let mut failed = app.session.bake_log.maps.iter().filter(|row| matches!(row.state, BakeMapState::Failed(_)));
+    let first = failed.next()?;
+    let mut sets = vec![first.texture_set];
+    sets.extend(failed.map(|row| row.texture_set));
+
+    let maps = sets.len();
     sets.sort_unstable();
     sets.dedup();
-    let maps = failed.len();
 
     Some(match (maps, sets.len()) {
         (1, _) => trf("1 map of {set} failed.", &[("set", &first.set_name)]),

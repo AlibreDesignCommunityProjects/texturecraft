@@ -191,7 +191,7 @@ fn presets_menu(app: &mut TextureCraftApp, ui: &mut Ui, settings: &BakeSettings,
             .on_hover_text(tr("Copy the active texture set's bake settings to every texture set. Each keeps its Include in Bake choice."))
             .clicked()
         {
-            app.run("bake.settings", crate::bake_presets::apply_params(json!("all"), settings));
+            app.run("bake.copy", json!({ "what": "settings", "ts": "all" }));
             ui.close();
         }
     });
