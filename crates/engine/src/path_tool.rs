@@ -42,6 +42,8 @@ const MAX_PAINT_VIEWPORT_PX: f32 = 16384.0;
 /// Sampling step of a 3D path's curve on the mesh for the views, in its paint viewport pixels
 const SURFACE_STEP_PX: f32 = 4.0;
 const MIN_PROJECTIVE_W: f32 = 1e-6;
+/// A closed loop needs three points to enclose an area
+const MIN_LASSO_POINTS: usize = 3;
 // Match the minimum world-space scale used by brush stamps
 const MIN_BRUSH_SCALE: f32 = 1e-4;
 // Allow ray hits to differ slightly from transformed texel positions
@@ -1328,14 +1330,15 @@ impl Session {
 
         // Fit the curve in display space so it follows handles across tile seams
         let mut points = points;
-        let layout = self.doc.project.texture_sets.get(self.ts()).filter(|_| uv).map(|set| set.block_scales()).unwrap_or_default();
+        let layout = self.display_layout(uv);
         for p in &mut points {
             *p = Vec2::from_array(layout.view_uv(p.to_array(), p.to_array()));
         }
 
         let mut curve = spline_with_corners(&points, &corners, closed, if uv { STEP_UV } else { STEP_PX });
         if fill {
-            return Ok(json!({ "filledTiles": self.lasso_fill(curve, uv, viewport)? }));
+            let hidden_materials = self.path_hidden_materials.clone();
+            return Ok(json!({ "filledTiles": self.lasso_fill(curve, uv, viewport, hidden_materials, "Path fill")? }));
         }
 
         for p in &mut curve {
@@ -1345,8 +1348,43 @@ impl Session {
         Ok(json!({ "tiles": self.stroke_uv_points(&curve)? }))
     }
 
-    /// Fill the inside of `polygon` (viewport pixels over the visible surface, or texture coordinates); returns the touched tiles
-    fn lasso_fill(&mut self, polygon: Vec<Vec2>, uv: bool, viewport: Vec2) -> Result<usize> {
+    /// The tile layout texture coordinates are mapped through for the Path tool and lasso fills, so seams are crossed in display space
+    fn display_layout(&self, uv: bool) -> texturecraft_core::BlockScales {
+        self.doc.project.texture_sets.get(self.ts()).filter(|_| uv).map(|set| set.block_scales()).unwrap_or_default()
+    }
+
+    /// Fill a freehand loop with the brush's colour or material in one undo step (the `tool.lassoFill` command).
+    /// `points` are viewport pixels over the visible surface, or texture coordinates in the 2D view.
+    pub(crate) fn lasso_fill_loop(&mut self, points: Vec<Vec2>, uv: bool, viewport: Vec2) -> Result<usize> {
+        self.refuse_while_baking()?;
+        // A brush stroke owns its pre-stroke document snapshot until it ends.
+        if self.stroke_active() {
+            return Err(EngineError::Other("finish the active brush stroke before filling a lasso".into()));
+        }
+        if self.quick_mask.editing {
+            return Err(EngineError::Other("finish editing the Quick Mask before filling a lasso".into()));
+        }
+        if points.len() < MIN_LASSO_POINTS {
+            return Err(EngineError::Other("a lasso fill needs at least three points".into()));
+        }
+
+        // The loop is drawn over the layout the Path tool uses, so seams between tiles are crossed in display space
+        let layout = self.display_layout(uv);
+        let polygon: Vec<Vec2> = points
+            .into_iter()
+            .map(|point| {
+                let point = if uv { point.clamp(Vec2::ZERO, Vec2::ONE) } else { point };
+                if uv { Vec2::from_array(layout.view_uv(point.to_array(), point.to_array())) } else { point }
+            })
+            .collect();
+
+        // A new loop hides what the visibility of the texture sets hides, as a new path does
+        let hidden_materials = StrokeView::hidden_materials(&self.doc.project.texture_sets);
+        self.lasso_fill(polygon, uv, viewport, hidden_materials, "Lasso fill")
+    }
+
+    /// Fill the inside of `polygon` (viewport pixels over the visible surface, or view-space texture coordinates); returns the touched tiles
+    fn lasso_fill(&mut self, polygon: Vec<Vec2>, uv: bool, viewport: Vec2, hidden_materials: BTreeSet<usize>, label: &str) -> Result<usize> {
         let texture_set = self.ts();
         let (uv_buffer, mut canvas) = self.fill_canvas(texture_set)?;
         let width = uv_buffer.width.max(1);
@@ -1365,7 +1403,7 @@ impl Session {
             let view_projection = self.camera.view_proj(viewport.x.max(1.0) / viewport.y.max(1.0));
             let inverse_view_projection = view_projection.inverse();
             let mesh = &self.mesh;
-            let bvh = visible_bvh(mesh, &self.bvh, &self.path_hidden_materials);
+            let bvh = visible_bvh(mesh, &self.bvh, &hidden_materials);
             let brush = self.tool.brush.sanitized();
 
             // A visible source inside the lasso can paint each symmetry copy
@@ -1438,7 +1476,7 @@ impl Session {
         }
 
         let tiles = canvas.dirty.len();
-        self.commit_fill("Path fill", texture_set, &canvas, &self.mask_gray())?;
+        self.commit_fill(label, texture_set, &canvas, &self.mask_gray())?;
         Ok(tiles)
     }
 }

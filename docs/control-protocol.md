@@ -617,6 +617,13 @@ Replies are capped: 8 MiB of JSON, 5 MiB per PNG, 256 batch steps. Stroke points
 sizes share one space: the default render size is the session viewport (1280×800), so
 `paint_stroke` points can be read straight off a `viewport_render` image.
 
+Lasso fill is available as the engine command `tool.lassoFill` via `command_run` and the CLI.
+Pass at least three `points` in viewport pixels (optionally with `viewport: [width, height]`)
+or three `uvPoints` in texture coordinates. The command closes the loop, fills the selected
+paint layer or layer mask with the current brush material or mask value, and returns
+`filledTiles`. A fill makes one Undo step without changing the selected tool. Finish any
+active brush stroke or Quick Mask edit first. This command does not add a toolbar gesture.
+
 A typical agent run: `project_new {"mesh": "sphere"}` → `command_run layer.add.fill
 {"color": "#336699", "roughness": 0.2}` → `bake {"resolution": 512}` → `command_run
 mask.add.black` → `command_run effect.add.generator {"generator": "edgeWear"}` →

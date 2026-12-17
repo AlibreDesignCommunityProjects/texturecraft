@@ -6,28 +6,12 @@ use texturecraft_engine::geom::glam::{Vec2, Vec3, Vec4};
 use texturecraft_engine::geom::{Mesh, primitives};
 use texturecraft_engine::{Session, execute};
 
-const RES: f32 = 256.0;
+use crate::red_paint::{RES, red_at, red_session, red_uv};
 
 fn session(mesh: Mesh) -> Session {
-    let mut s = Session::new_project("t", mesh, "builtin:test", None, 256).unwrap();
-    s.viewport = Vec2::new(400.0, 400.0);
-    s.camera.yaw = 0.0;
-    s.camera.pitch = 0.0;
-    s.update();
-    execute(&mut s, "tool.material", &json!({"channel": "baseColor", "color": [1.0, 0.0, 0.0]})).unwrap();
+    let mut s = red_session(mesh);
     execute(&mut s, "tool.brush", &json!({"size": 6, "hardness": 90})).unwrap();
     s
-}
-
-fn red_uv(s: &Session, u: f32, v: f32) -> bool {
-    let c = s.caches[0].composite.value(Channel::BaseColor, (u * RES) as u32, (v * RES) as u32);
-    c[0] > 0.85 && c[1] < 0.15
-}
-
-/// Is the surface under a viewport point painted red?
-fn red_at(s: &Session, x: f32, y: f32) -> bool {
-    let hit = s.pick(Vec2::new(x, y), s.viewport).unwrap();
-    red_uv(s, hit.uv.x, hit.uv.y)
 }
 
 #[test]
