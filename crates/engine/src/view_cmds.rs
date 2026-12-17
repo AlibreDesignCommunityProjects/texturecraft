@@ -7,7 +7,6 @@ use texturecraft_core::{BakedMap, Channel, EnvAlignment, ShadowMode, ToneMapping
 use crate::commands::{CommandSpec, always, bad, boolp, can_redo, can_undo, color_param, f32p, strp, u64p, vec3};
 use crate::frame_target::FrameTarget;
 use crate::session::ViewMode;
-use crate::shader_settings::ShaderSettings;
 use crate::{Result, Session, cmd};
 
 /// The farthest depth-of-field focus distance, in world units
@@ -80,30 +79,6 @@ pub fn specs() -> Vec<CommandSpec> {
 
 pub(crate) fn edit_specs() -> Vec<CommandSpec> {
     vec![
-        cmd!(
-            "shader.undo",
-            "Undo shader settings",
-            [],
-            None,
-            "{}",
-            |s| if s.shader_undo.is_empty() { Err("nothing to undo".into()) } else { Ok(()) },
-            |s, _| {
-                s.undo_shader()?;
-                Ok(json!(ShaderSettings::from(&s.doc.project.display)))
-            }
-        ),
-        cmd!(
-            "shader.redo",
-            "Redo shader settings",
-            [],
-            None,
-            "{}",
-            |s| if s.shader_redo.is_empty() { Err("nothing to redo".into()) } else { Ok(()) },
-            |s, _| {
-                s.redo_shader()?;
-                Ok(json!(ShaderSettings::from(&s.doc.project.display)))
-            }
-        ),
         cmd!(
             "edit.undo",
             "Undo",
@@ -346,7 +321,7 @@ fn display(s: &mut Session, p: &Value) -> Result<Value> {
     let scatter_color = color_param("display.set", p, "scatterColor")?;
     let (environment_before, rotation_before_degrees) = (s.doc.project.display.environment.clone(), s.doc.project.display.env_rotation);
     let settings = &mut s.doc.project.display;
-    let shader_before = ShaderSettings::from(&*settings);
+    let (ior_before, ior_specular_before, spec_gloss_before) = (settings.ior, settings.ior_specular, settings.spec_gloss);
 
     if let Some(picked) = environment {
         settings.environment = picked;
@@ -411,14 +386,17 @@ fn display(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
 
+    let saved_settings_changed =
+        settings.ior_specular != ior_specular_before || (settings.ior_specular && (settings.ior != ior_before || settings.spec_gloss != spec_gloss_before));
+
     // The field of view applies to the view only when set (a saved camera keeps its own)
     if f32p(p, "fov").is_some() {
         s.camera.fov = s.doc.project.display.fov;
     }
 
     relight_environment(s, &environment_before, rotation_before_degrees);
-    if ShaderSettings::from(&s.doc.project.display) != shader_before {
-        s.record_shader_edit(shader_before);
+    if saved_settings_changed {
+        s.mark_modified();
     } else {
         s.revision = s.revision.wrapping_add(1);
     }

@@ -34,7 +34,6 @@ pub fn show(app: &mut TextureCraftApp, ctx: &egui::Context) {
     crate::keymap::window(app, ctx);
     crate::export_window::show(app, ctx);
     crate::mesh_export_options::show(app, ctx);
-    crate::instance_targets::show(app, ctx);
     #[cfg(target_arch = "wasm32")]
     export_mesh(app, ctx);
     crate::pbr_import::window(app, ctx);
@@ -483,10 +482,7 @@ pub(crate) fn log_text(entries: &[texturecraft_engine::LogEntry]) -> String {
 
     for entry in entries {
         let timestamp = entry.time.naive_utc().format(UTC_FORMAT);
-
-        // Run logs and diagnostic exports can outlive the project that owns these names
-        let message = if entry.source == texturecraft_engine::log::USD_SOURCE { tr("Some USD content could not be loaded") } else { &entry.message };
-        for line in message.split('\n') {
+        for line in entry.message.split('\n') {
             text.push('[');
             let _ = timestamp.write_to(&mut text);
             let _ = writeln!(text, "] {:5} [{}] {line}", entry.level.as_str(), entry.source);

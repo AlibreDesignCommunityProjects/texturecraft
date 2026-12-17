@@ -48,7 +48,6 @@ pub struct CompositeProgram {
     pub(super) display_outputs: u32,
     pub(super) glossiness: bool,
     pub(super) mix_baked_ao: bool,
-    pub(super) normal_mixing: texturecraft_core::NormalMixing,
     /// The set has an Ambient Occlusion channel, which the Orm map shows times the baked occlusion
     pub(super) ambient_occlusion: bool,
     /// The padding texels the display continues across UV seams after the composite
@@ -489,7 +488,7 @@ impl CompositeProgram {
         {
             self.set_coverage(gbuf.clone(), 0);
         }
-        self.baked = baked.map(|baked| BakedInputs::new(&baked.for_display(self.normal_mixing), self.bake_rows)).transpose()?.flatten();
+        self.baked = baked.map(|baked| BakedInputs::new(baked, self.bake_rows)).transpose()?.flatten();
         self.id_bake = baked.filter(|_| self.operations.iter().any(|op| op.ids[1] == COLOR_SELECTION_OPCODE && op.procedural[2] != 0)).and_then(IdBake::new);
 
         // A thumbnail writes only its own output (a pickup source selects the Normal map itself)
@@ -994,7 +993,6 @@ impl CompositeProgram {
             id_bake: None,
             display_outputs,
             glossiness: set.has_channel(Channel::Glossiness),
-            normal_mixing: set.normal_mixing,
             mix_baked_ao: set.ao_mixing == texturecraft_core::AoMixing::Multiply,
             ambient_occlusion: set.has_channel(Channel::AmbientOcclusion),
             seam_crossings: None,
@@ -1104,7 +1102,6 @@ impl CompositeProgram {
             display_outputs: display_bit(DisplayKind::BaseColor),
             glossiness: false,
             mix_baked_ao: false,
-            normal_mixing: Default::default(),
             ambient_occlusion: false,
             seam_crossings: None,
             mask_preview: true,

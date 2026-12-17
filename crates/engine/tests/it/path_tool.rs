@@ -288,10 +288,8 @@ fn undo_while_placing_removes_the_preview_only() {
     execute(&mut s, "tool.path", &json!({"points": [[140, 210], [200, 180], [260, 210]], "commit": true})).unwrap();
     let steps = s.history_labels().len();
     execute(&mut s, "tool.path", &json!({"points": [[140, 260], [200, 250], [260, 260]]})).unwrap();
-    execute(&mut s, "display.set", &json!({"ior": 2.0})).unwrap();
     execute(&mut s, "edit.undo", &Value::Null).unwrap();
     s.update();
-    assert_eq!(s.doc.project.display.ior, 2.0);
     assert!(!red_at(&s, 200.0, 250.0), "the preview is gone");
     assert!(red_at(&s, 200.0, 180.0), "the applied path stays");
     assert_eq!(s.history_labels().len(), steps);

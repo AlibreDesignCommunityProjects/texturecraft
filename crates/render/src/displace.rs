@@ -153,7 +153,6 @@ mod tests {
             composite,
             height_strength: strength,
             height_y_factor: 1.0,
-            baked_normal: None,
             height_in_normal: true,
             height_to_normal: texturecraft_core::HeightToNormalMethod::Smooth,
         }

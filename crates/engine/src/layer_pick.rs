@@ -79,7 +79,7 @@ impl Session {
     }
 
     /// Expand every collapsed folder holding `id`, so the Layers panel shows its row
-    pub fn open_folders_holding(&mut self, id: LayerId) {
+    fn open_folders_holding(&mut self, id: LayerId) {
         let mut child = id;
         while let Some((_, Some(folder), _)) = self.doc.project.locate(child) {
             if let Some(LayerKind::Group { collapsed, .. }) = self.doc.project.layers.get_mut(&folder).map(|layer| &mut layer.kind) {

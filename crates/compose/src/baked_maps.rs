@@ -13,22 +13,6 @@ pub struct BakedMaps {
 }
 
 impl BakedMaps {
-    /// Only filter the packed display inputs. Generators and explicit mesh-map views keep the source bake
-    pub fn for_display(&self, mixing: texturecraft_core::NormalMixing) -> std::borrow::Cow<'_, Self> {
-        if mixing == texturecraft_core::NormalMixing::Replace && self.maps.contains_key(&BakedMap::Normal) {
-            let mut display = self.clone();
-            display.maps.remove(&BakedMap::Normal);
-            std::borrow::Cow::Owned(display)
-        } else {
-            std::borrow::Cow::Borrowed(self)
-        }
-    }
-
-    /// The valid base normal at a working texel, before painted detail
-    pub fn normal_at(&self, x: u32, y: u32, size: (u32, u32), scales: &BlockScales) -> Option<[f32; 3]> {
-        self.sample_working(BakedMap::Normal, x, y, size, scales).filter(|normal| normal.iter().all(|component| (0.0..=1.0).contains(component)))
-    }
-
     /// Sample a working atlas texel without resampling the stored bake
     pub fn sample_working(&self, map: BakedMap, x: u32, y: u32, size: (u32, u32), scales: &BlockScales) -> Option<[f32; 3]> {
         let uv = [(x as f32 + 0.5) / size.0.max(1) as f32, (y as f32 + 0.5) / size.1.max(1) as f32];

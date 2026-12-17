@@ -56,15 +56,6 @@ viewport point, top first (`{layers: [{layer, name, channels}]}`, in the shown c
 `layer.pickAt {x, y, viewport?, layer?}` selects the top one, or `layer` if it is listed there.
 Both commands skip hidden texture sets and respect solo. A folder instance is listed by its own
 row, with the channels drawn by its source.
-
-`layer.instantiateSets {layer?, textureSets: [indices]}` creates linked instances on top of
-the chosen texture sets in one undo step. Supply distinct zero-based indices excluding
-the source layer's set. An explicit `layer` must be an unsigned integer ID and can belong to
-a different set, even when the active set has no selection. Only omitting `layer` uses the
-selected layer. A string or `null` is an error.
-The reply lists the new layer IDs in texture set order in `layers`.
-The original `layer.instantiateAll` still targets every other set.
-
 `layer.flatten {layer}` on a folder replies with a new fill layer above it holding the folder's
 result as image resources, and hides the folder; it is refused for a texture set with several UV
 tiles, for a visible folder holding an anchor point that a layer outside it reads, and for a
@@ -72,15 +63,6 @@ folder whose layers' blend modes go past a channel's range (an image would clip 
 `layer.flattenInstances {layer?}` flattens every instance of the layer (or of an instance's
 source), in every texture set, as `layer.flatten` does, in one undo step, and replies `{layers}`;
 the source layer stays as it is.
-
-`layer.fill.enableAll {layer? | effect?}` enables every channel of a fill layer or content
-fill effect in its own texture set. As with individual toggles, layers retain their stored
-sources and missing effect sources use the channel defaults. In Properties, Alt+click
-isolates a channel. Alt+click the only enabled channel to enable all in one undo step.
-For a shared fill effect, the channel must be the only one enabled in both the displayed
-set and the source set. Enabling all uses the source set's channels.
-Use `layer.fill.set` with `channel`, `anchor` and `anchorChannel` to choose which channel
-of a content anchor feeds that slot. Mask anchors have just one grayscale output.
 
 `mask.export {layer?, path}` writes the layer's evaluated mask as a 16-bit grayscale PNG at the
 texture set's resolution: black where the mesh does not cover the texture, with the orientation
@@ -193,9 +175,6 @@ settings still load as stored. Restore Defaults applies to the current catalog e
 `edit.undo {steps?}` and `edit.redo {steps?}` go back or forward several steps at once (as far
 as the history reaches); `edit.history` lists the steps done and the undone ones, next first. Step names are English; a stroke is named by tool and layer (`Paint on Rust`,
 `Clone on Rust`, `Erase mask of Rust`).
-Document undo and redo keep the current shader and display settings. If undo removes the image
-used for lighting, the view switches to the default environment. `shader.undo` and `shader.redo`
-step through the built-in shader parameters changed by `display.set` and return those parameters.
 Any command takes `merge: true` to fold its edit into the previous undo step when that step has
 the same label: a drag that applies a value on every frame stays one step.
 
@@ -323,11 +302,7 @@ width and preserve the texture set's aspect ratio.
 
 `textureSet.settings {ts: 0, normalMixing: "replace", aoMixing: "none",
 heightToNormal: "sharp", uvPadding: "3d"}` changes those four settings in one
-undo step. With `normalMixing: "replace"`, only the Normal channel supplies the
-shaded and exported normal. An empty channel gives a flat normal. Use `"combine"`
-to include the baked normal and Height again. The original mesh map remains
-available for explicit mesh-map views and exports.
-`textureSet.inspect {ts: 0}` reports the size, settings and channels.
+undo step. `textureSet.inspect {ts: 0}` reports the size, settings and channels.
 Island-edge padding is the default for new sets and for older sets without a
 padding mode; sets saved with across-seam padding keep it.
 
@@ -996,19 +971,6 @@ changes, at their defaults); setting what the fill already holds adds no undo st
 with `material.apply` instead. The command rejects linked MaterialCraft fills. The fill remembers the material (`Fill.material`, saved only when set;
 `project.inspect` shows it as `material`) until a channel's source is set on its own with
 `layer.fill.set`. A plain material added from the shelf names its fill the same way.
-
-## Blend two materials
-
-`material.blend {"base":"steel","overlay":"copper"}` adds two layers at the top of the active texture set in one undo step.
-Choose two plain materials from the shelf. Each layer holds an editable material fill effect and a constant value for the
-Blending mask channel. The command returns the layer IDs as `base` and `overlay` and selects the black mask on the overlay.
-Paint white there to reveal the overlay, gray for a mix or black for the base. Finish any stroke or quick mask first.
-Separate maps writes the resulting weight as a grayscale image. The two layers cover any previous Blending mask output
-while visible. The underlying layers stay in the stack.
-
-Both layers use the channels needed by the original pair. If you change a material effect later and its recipe uses
-another channel, enable that channel on the texture set and both layers too. For example, a switch from Copper
-to Copper Hammered can add Height.
 
 ## Folders, effect blending and masks
 

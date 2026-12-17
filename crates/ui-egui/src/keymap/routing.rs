@@ -10,7 +10,8 @@ pub(super) struct Routing {
     pressed: [Option<Route>; 3],
     pub active: Option<(Mouse, Button)>,
     // Index by pointer moves since focused widgets may consume key events before dispatch
-    pub commands: Vec<(usize, &'static str, Id)>,
+    pub commands: Vec<(usize, &'static str)>,
+    command_view: Option<Id>,
     after_edit: bool,
     after_editor_input: Option<(u64, Vec<Event>)>,
 }
@@ -18,17 +19,17 @@ pub(super) struct Routing {
 impl Bindings {
     /// Let the editor handle focus loss before a command can hide or replace it
     pub(crate) fn focus_clicked_view(&mut self, ctx: &Context) {
-        if let Some(&(_, _, view)) = self.routing.commands.last() {
+        if let Some(view) = self.routing.command_view.take() {
             ctx.memory_mut(|memory| memory.request_focus(view));
             self.routing.after_edit = true;
         }
     }
 
-    pub(crate) fn take_editing_clicks(&mut self) -> Vec<(&'static str, Id)> {
+    pub(crate) fn take_editing_clicks(&mut self) -> Vec<&'static str> {
         if !std::mem::take(&mut self.routing.after_edit) {
             return Vec::new();
         }
-        self.routing.commands.drain(..).map(|(_, id, view)| (id, view)).collect()
+        self.routing.commands.drain(..).map(|(_, id)| id).collect()
     }
 
     pub(crate) fn route_buttons(&mut self, ctx: &Context, input: &mut RawInput, blocked: bool, project: u64) {
@@ -42,6 +43,7 @@ impl Bindings {
         }
 
         routing.commands.clear();
+        routing.command_view = None;
         routing.after_edit = false;
         if routing.pressed.iter().all(Option::is_none) {
             routing.active = None;
@@ -99,7 +101,8 @@ impl Bindings {
                                     return;
                                 }
 
-                                routing.commands.push((moves, *id, view));
+                                routing.command_view = Some(view);
+                                routing.commands.push((moves, *id));
                                 Some(Route::Consume)
                             } else {
                                 // Unrelated held keys still allow a click with its original modifiers

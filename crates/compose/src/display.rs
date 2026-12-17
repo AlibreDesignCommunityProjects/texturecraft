@@ -235,7 +235,11 @@ fn encode_tile(composite: &Composite, baked: &BakedMaps, ao_mixing: AoMixing, ki
                 let i = source(offset);
                 // Baked normals form the base for painted detail, matching export
                 let (x, y) = (tx * TILE + (i as u32 % TILE), ty * TILE + (i as u32 / TILE));
-                let base = if has_baked_normal { baked.normal_at(x, y, (resolution, composite.height), &composite.block_scales) } else { None };
+                let baked_sample =
+                    if has_baked_normal { baked.sample_working(BakedMap::Normal, x, y, (resolution, composite.height), &composite.block_scales) } else { None };
+
+                // Invalid baked samples must not enter half-float shading
+                let base = baked_sample.filter(|normal| normal.iter().all(|component| (0.0..=1.0).contains(component)));
                 let painted = normal_tile.map(|tile| [0, 1, 2].map(|k| tile.get(i * 3 + k).map_or(0.0, |v| *v as f32 / 65535.0)));
                 let packed = match (painted, base) {
                     (Some(painted), None) => painted,
