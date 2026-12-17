@@ -117,9 +117,7 @@ impl SessionLog {
 
     /// Append the entries of another store
     pub fn append(&mut self, other: SessionLog) {
-        for entry in other.entries {
-            self.record(entry);
-        }
+        self.extend(other.entries);
     }
 
     /// Put the entries of `earlier` before this log's; every entry gets a new occurrence after
@@ -145,6 +143,15 @@ impl SessionLog {
         self.entries.retain(|_| decisions.next().unwrap_or_default());
         let mut decisions = kept.into_iter();
         self.occurrences.retain(|_| decisions.next().unwrap_or_default());
+    }
+}
+
+/// Keep the entries' original timestamps while assigning fresh occurrences in this log
+impl Extend<LogEntry> for SessionLog {
+    fn extend<T: IntoIterator<Item = LogEntry>>(&mut self, entries: T) {
+        for entry in entries {
+            self.record(entry);
+        }
     }
 }
 

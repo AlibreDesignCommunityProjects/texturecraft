@@ -137,6 +137,7 @@ fn compose(layer: &Layer, mut assets: Option<&mut Package<'_>>) -> Result<RawMes
         stage.sink.warn(w.clone());
     }
     stage.visit(&[0], stage.global, None, 0)?;
+    stage.sink.raw.scene_warning_count = stage.sink.raw.warnings.len();
     let mut raw = stage.sink.finish();
     raw.cameras = std::mem::take(&mut stage.cameras);
     let mut names: Vec<String> = raw.groups.iter().map(|(m, _, _)| m.clone()).collect();

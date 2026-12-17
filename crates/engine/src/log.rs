@@ -26,6 +26,9 @@ pub fn gpu_diagnostics_enabled() -> bool {
 /// The source of entries that came without one (plain `push`)
 pub const DEFAULT_SOURCE: &str = "TextureCraft";
 
+/// Scene content skipped by the USD reader, also surfaced after a successful import
+pub const USD_SOURCE: &str = "USD Importer";
+
 /// The source of everything about resources, templates, presets and materials: the Log
 /// panel's Assets tab shows these entries
 pub const LIBRARY_SOURCE: &str = "Library agent";

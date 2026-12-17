@@ -131,6 +131,7 @@ mod tool_availability;
 mod tool_material;
 mod tool_settings_saved;
 mod toolbar;
+mod usd_warnings;
 mod user_smart_mask;
 mod view2d_navigation;
 mod view2d_tiles;

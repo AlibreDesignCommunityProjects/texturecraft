@@ -327,6 +327,9 @@ pub struct Toast {
     /// A button after the text that acts on the notice
     pub action: Option<toast_action::ToastAction>,
     announce: bool,
+
+    // The full warning list stays available to Open Log even after General is cleared
+    scene_warnings: Vec<texturecraft_engine::LogEntry>,
 }
 
 mod paint_release;
@@ -360,6 +363,7 @@ pub struct TextureCraftApp {
     #[cfg(not(target_arch = "wasm32"))]
     pub agents: Option<agents::Agents>,
     pub toasts: Vec<Toast>,
+    scene_log_id: Option<u64>,
     /// Texture sets the GPU could not hold, and the text of the one sticky toast naming them.
     pub(crate) gpu_memory: (Vec<String>, Option<String>),
     /// The viewport's notice while composite pipelines compile (`ui.inspect`'s `shaderCompile`)
@@ -606,6 +610,7 @@ impl TextureCraftApp {
             #[cfg(not(target_arch = "wasm32"))]
             agents: None,
             toasts: Vec::new(),
+            scene_log_id: None,
             gpu_memory: (Vec::new(), None),
             shader_compile: None,
             bake: None,
@@ -873,7 +878,7 @@ impl TextureCraftApp {
         const NOTICE_SECONDS: f64 = 3.0;
         let until = self.last_time + if error { ERROR_SECONDS } else { NOTICE_SECONDS };
 
-        self.toasts.push(Toast { text: text.into(), error, until, show_log: false, action: None, announce: false });
+        self.toasts.push(Toast { text: text.into(), error, until, show_log: false, action: None, announce: false, scene_warnings: Vec::new() });
     }
 
     fn announce_latest_toast(&mut self) {
@@ -885,7 +890,39 @@ impl TextureCraftApp {
     /// An error toast that stays until the user dismisses it (for a problem that persists and
     /// is reported once, like a texture set the GPU could not hold).
     pub fn toast_sticky(&mut self, text: impl Into<String>) {
-        self.toasts.push(Toast { text: text.into(), error: true, until: f64::INFINITY, show_log: false, action: None, announce: false });
+        self.toasts.push(Toast {
+            text: text.into(),
+            error: true,
+            until: f64::INFINITY,
+            show_log: false,
+            action: None,
+            announce: false,
+            scene_warnings: Vec::new(),
+        });
+    }
+
+    /// Each successful import or reload installs a fresh log, even for the same project
+    fn report_scene_warnings(&mut self) {
+        if self.scene_log_id == Some(self.session.log_id) {
+            return;
+        }
+
+        self.scene_log_id = Some(self.session.log_id);
+        self.toasts.retain(|toast| toast.scene_warnings.is_empty());
+        let scene_warnings: Vec<_> = self.session.log.iter().filter(|entry| entry.source == texturecraft_engine::log::USD_SOURCE).cloned().collect();
+        if scene_warnings.is_empty() {
+            return;
+        }
+
+        // Bound layout work for long names and large scenes
+        const MAX_NOTICE_CHARS: usize = 1200;
+        let mut details = scene_warnings.iter().flat_map(|entry| "\n• ".chars().chain(entry.message.chars()));
+        let mut text = i18n::tr("Some USD content could not be loaded").to_string();
+        text.extend(details.by_ref().take(MAX_NOTICE_CHARS));
+        if details.next().is_some() {
+            text.push('…');
+        }
+        self.toasts.push(Toast { text, error: true, until: f64::INFINITY, show_log: true, action: None, announce: true, scene_warnings });
     }
 
     /// Bake texture sets in the background, one after another; invalid set indices show an error without starting anything
@@ -1792,6 +1829,7 @@ impl eframe::App for TextureCraftApp {
         #[cfg(not(target_arch = "wasm32"))]
         updates_ui::show(self, &ctx);
         self.framework_dialogs.run(ui);
+        self.report_scene_warnings();
         toasts(self, &ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.file_dialogs.show_pending(frame);
@@ -2021,7 +2059,10 @@ fn toasts(app: &mut TextureCraftApp, ctx: &egui::Context) {
     });
 
     if let Some(i) = dismissed.filter(|i| *i < app.toasts.len()) {
-        app.toasts.remove(i);
+        let toast = app.toasts.remove(i);
+        if show_log && !toast.scene_warnings.is_empty() && !app.session.log.iter().any(|entry| entry.source == texturecraft_engine::log::USD_SOURCE) {
+            app.session.log.extend(toast.scene_warnings);
+        }
     }
 
     if show_log {
