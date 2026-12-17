@@ -118,7 +118,6 @@ mod session_log;
 pub mod session_marker;
 pub mod set_cmds;
 pub mod shader_parameters;
-pub mod shader_settings;
 pub mod smart_masks;
 mod solo;
 mod stylized_lighting_params;

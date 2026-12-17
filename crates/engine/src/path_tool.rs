@@ -649,10 +649,10 @@ impl Session {
 
         let stored = self.tool.path.editing.and_then(|(effect, index)| self.paths(effect)?.get(index));
         let hidden_materials = self.path_visibility(stored);
-        if let Some(mut draft) = self.path_draft.take() {
+        if let Some(draft) = self.path_draft.take() {
             // Changed settings paint again from the document before the preview
-            self.doc.swap_content(&mut draft.base);
-            self.changed_without_history(&draft.base);
+            let preview = std::mem::replace(&mut self.doc, draft.base);
+            self.changed_without_history(&preview);
             self.tool.path.editing = None;
         }
 
@@ -1023,9 +1023,9 @@ impl Session {
 
     /// Stop editing a stored path (its changes are already applied) and clear the tool; a new path's preview is removed
     pub fn stop_path_edit(&mut self) {
-        if let Some(mut draft) = self.path_draft.take() {
-            self.doc.swap_content(&mut draft.base);
-            self.changed_without_history(&draft.base);
+        if let Some(draft) = self.path_draft.take() {
+            let preview = std::mem::replace(&mut self.doc, draft.base);
+            self.changed_without_history(&preview);
         }
         if self.tool.path.editing.is_some() {
             self.tool.path.clear();

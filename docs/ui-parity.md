@@ -140,8 +140,7 @@ that closes it back onto the bar; the float is saved with the UI state.
   *UV checker* stays, under *Lighting*. Bake mode keeps its own list (*Neutral Material*, *Material*, then *Mesh map: X*, no titles).
   The default query lists every image; other words narrow
   the list by name.
-- **Shader Settings:** *Undo* and *Redo* step through shader edits separately, one step per drag.
-  *Instance name* (*Main shader*) is greyed. The *open-pbr*
+- **Shader Settings:** greyed *Undo*, *Redo* and *Instance name* (*Main shader*); the *open-pbr*
   button opens the shader choice with the reference's search (*u:shader*) and its 17 entries as
   the screenshot shows them, names cut short included. Only *open-pbr* works. Shader parameters
   (Base Surface, Specular, Transmission, Subsurface) and Displacement & tessellation (Enable,

@@ -1049,7 +1049,7 @@ impl Session {
             if stroke.stencil.is_some() {
                 self.discard_unused_stroke_mask(&stroke);
             } else {
-                self.doc.swap_content(&mut stroke.before);
+                self.doc = stroke.before;
             }
 
             return Ok(());

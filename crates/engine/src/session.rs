@@ -14,7 +14,6 @@ use texturecraft_texel::TILE;
 
 pub use crate::display_padding::DisplayPadding;
 use crate::fill_mode::FillMode;
-use crate::shader_settings::ShaderSettings;
 pub use crate::stencil_look::StencilLook;
 use crate::{EngineError, Result};
 
@@ -36,15 +35,6 @@ pub struct Document {
     /// Skew and cage paint bounds since each set's last Auto-rebake. Undo restores the bounds
     /// with their maps. The project file omits these bounds.
     pub(crate) painted_regions: BTreeMap<usize, crate::bake::PaintedRegion>,
-}
-
-impl Document {
-    /// Restore a layer or paint snapshot without rolling back either settings panel
-    pub(crate) fn swap_content(&mut self, snapshot: &mut Self) {
-        std::mem::swap(self, snapshot);
-        // Invalidation compares the displaced document against the restored one. Both use the live display
-        self.project.display.clone_from(&snapshot.project.display);
-    }
 }
 
 mod display_stroke_end;
@@ -618,8 +608,6 @@ pub struct Session {
     pub caches: Vec<SetCache>,
     pub(crate) undo: VecDeque<(String, Document)>,
     pub(crate) redo: Vec<(String, Document)>,
-    pub(crate) shader_undo: VecDeque<ShaderSettings>,
-    pub(crate) shader_redo: Vec<ShaderSettings>,
     /// New undo steps so far: it moves even when a full history keeps its length
     steps_added: u64,
     /// Set by [`crate::execute`] from a command's `merge` param: its edits continue the previous
@@ -751,8 +739,6 @@ impl Session {
             caches,
             undo: VecDeque::new(),
             redo: Vec::new(),
-            shader_undo: VecDeque::new(),
-            shader_redo: Vec::new(),
             steps_added: 0,
             merge_edits: false,
             tool: ToolState::default(),
@@ -1468,9 +1454,9 @@ impl Session {
 
     /// Exchange a history snapshot with the live document, preserving both on failure.
     fn switch_document(&mut self, snapshot: &mut Document) -> Result<()> {
-        self.doc.swap_content(snapshot);
+        std::mem::swap(&mut self.doc, snapshot);
         if let Err(error) = self.after_history(snapshot) {
-            self.doc.swap_content(snapshot);
+            std::mem::swap(&mut self.doc, snapshot);
             return Err(error);
         }
 
@@ -1555,24 +1541,15 @@ impl Session {
     /// Points tool images at a resource's name on this side of an undone or redone rename
     fn follow_renamed_resources(&mut self, other: &Document) {
         let names: Vec<String> = self.tool_images_mut().map(|name| name.clone()).collect();
-        let renamed = |name: &str| {
-            let bytes = other.resources.get(name)?;
-            self.doc.resources.iter().find(|(_, here)| Arc::ptr_eq(here, bytes)).map(|(here, _)| here.clone())
-        };
-        let display = &mut self.doc.project.display;
-        // Only a history step that removes the image should break the link to a future reimport
-        if let Some(name) = display.environment_resource()
-            && other.resources.contains_key(name)
-            && !self.doc.resources.contains_key(name)
-        {
-            display.environment = renamed(name).map_or_else(
-                || texturecraft_core::project::DisplaySettings::default().environment,
-                |to| format!("{}{to}", texturecraft_core::project::ENV_RESOURCE_PREFIX),
-            );
-        }
-
-        let renames: Vec<(String, String)> =
-            names.into_iter().filter(|name| !self.doc.resources.contains_key(name)).filter_map(|name| renamed(&name).map(|to| (name, to))).collect();
+        let renames: Vec<(String, String)> = names
+            .into_iter()
+            .filter(|name| !self.doc.resources.contains_key(name))
+            .filter_map(|name| {
+                let bytes = other.resources.get(&name)?;
+                let to = self.doc.resources.iter().find(|(_, here)| Arc::ptr_eq(here, bytes)).map(|(here, _)| here.clone())?;
+                Some((name, to))
+            })
+            .collect();
 
         for (name, to) in renames {
             for tool_image in self.tool_images_mut().filter(|tool_image| **tool_image == name) {

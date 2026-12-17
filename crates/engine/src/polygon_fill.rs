@@ -303,8 +303,7 @@ impl Session {
         }
 
         let texture_set = drag.ts;
-        let mut previous = drag.before.clone();
-        self.doc.swap_content(&mut previous);
+        let previous = std::mem::replace(&mut self.doc, drag.before.clone());
         if let Some(masks) = &drag.quick_mask_before {
             self.quick_mask.masks = masks.clone();
             self.quick_mask.revision = self.quick_mask.revision.wrapping_add(1);
