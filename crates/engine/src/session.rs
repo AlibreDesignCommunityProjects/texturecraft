@@ -1430,6 +1430,16 @@ impl Session {
             return Err(error);
         }
 
+        // Undo dropped the blend's mask target along with the overlay. Restore it only
+        // if that layer is still selected, leaving a selection made after Undo alone.
+        if label == crate::fill_material_cmds::BLEND_LABEL
+            && let Some(id) = self.selected_layer()
+            && !current.project.layers.contains_key(&id)
+            && self.doc.project.layers.get(&id).is_some_and(|layer| layer.mask.is_some())
+        {
+            self.target = StackTarget::Mask;
+        }
+
         self.forget_replaced_images(&current);
         self.undo.push_back((label.clone(), current));
         self.sync_images();
