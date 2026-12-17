@@ -15,6 +15,12 @@ use crate::widgets::primary_button;
 pub fn show(app: &mut TextureCraftApp, ctx: &egui::Context) {
     let prior_focus = ctx.memory(|memory| memory.focused());
 
+    #[cfg(not(target_arch = "wasm32"))]
+    if app.loading() {
+        crate::held_dialogs::HeldDialogs::stack(ctx, prior_focus, app.session.project_id);
+        return;
+    }
+
     crate::new_project_advanced::show(app, ctx);
     about(app, ctx);
     crate::settings_window::show(app, ctx);
@@ -122,6 +128,9 @@ pub(crate) fn close_requested(app: &mut TextureCraftApp) -> bool {
         app.toast(error.to_string(), true);
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    app.cancel_load();
+
     let prompted = ask_to_save(app, crate::state::Unsaved::Quit);
     #[cfg(not(target_arch = "wasm32"))]
     if app.hold_close_for_save() {
@@ -187,6 +196,7 @@ fn unsaved(app: &mut TextureCraftApp, ctx: &egui::Context) {
         }
     }
 
+    #[cfg(target_arch = "wasm32")]
     let discard_after_create = matches!(pending, Unsaved::CreateProject(_)) && save_first == Some(false) && app.session.modified;
     match save_first {
         Some(true) => {
@@ -200,17 +210,27 @@ fn unsaved(app: &mut TextureCraftApp, ctx: &egui::Context) {
             file_action(app, ctx, "file.save");
         }
         Some(false) => {
-            // Keep the current document dirty until its replacement opens successfully
+            // Keep the current document dirty until its background replacement succeeds
             #[cfg(not(target_arch = "wasm32"))]
             match pending {
-                Unsaved::Open(ref path) => {
+                Unsaved::Open(path) => {
                     app.ui.windows.unsaved = None;
-                    open_project(app, path);
+                    open_project(app, &path, Default::default());
                     return;
                 }
-                Unsaved::Recover { ref copy, version } => {
+                Unsaved::OpenDropped { path, remaining } => {
                     app.ui.windows.unsaved = None;
-                    finish_recovery_open(app, copy, version);
+                    open_project(app, &path, std::sync::Arc::unwrap_or_clone(remaining));
+                    return;
+                }
+                Unsaved::Recover { copy, version } => {
+                    app.ui.windows.unsaved = None;
+                    finish_recovery_open(app, &copy, version);
+                    return;
+                }
+                Unsaved::CreateProject(opening_id) => {
+                    app.ui.windows.unsaved = None;
+                    crate::new_project_advanced::finish_create(app, opening_id);
                     return;
                 }
                 _ => {}
@@ -231,13 +251,20 @@ fn unsaved(app: &mut TextureCraftApp, ctx: &egui::Context) {
     match pending {
         Unsaved::Quit => app.close_after_quit_prompt(ctx),
         Unsaved::Command(id) => crate::menus::invoke(app, ctx, &id),
+        #[cfg(not(target_arch = "wasm32"))]
+        Unsaved::CreateProject(opening_id) => {
+            crate::new_project_advanced::finish_create(app, opening_id);
+        }
+        #[cfg(target_arch = "wasm32")]
         Unsaved::CreateProject(opening_id) => {
             if !crate::new_project_advanced::finish_create(app, opening_id) && discard_after_create {
                 app.session.modified = true;
             }
         }
         #[cfg(not(target_arch = "wasm32"))]
-        Unsaved::Open(path) => open_project(app, &path),
+        Unsaved::Open(path) => open_project(app, &path, Default::default()),
+        #[cfg(not(target_arch = "wasm32"))]
+        Unsaved::OpenDropped { path, remaining } => open_project(app, &path, std::sync::Arc::unwrap_or_clone(remaining)),
         #[cfg(not(target_arch = "wasm32"))]
         Unsaved::Recover { copy, version } => finish_recovery_open(app, &copy, version),
         Unsaved::Load(name, bytes) => crate::web_files::load(app, &name, std::sync::Arc::unwrap_or_clone(bytes)),
@@ -812,11 +839,28 @@ fn reimport_mesh(app: &mut TextureCraftApp, path: String) {
 /// Open a project or mesh by path (menus, Recent projects, drag and drop).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn open_path(app: &mut TextureCraftApp, path: &str) {
+    if app.loading() {
+        app.toast(tr("A project is already loading"), true);
+        return;
+    }
+
     if ask_to_save(app, crate::state::Unsaved::Open(path.into())) {
         return;
     }
 
-    open_project(app, path);
+    open_project(app, path, Default::default());
+}
+
+/// Open a path from a drop, keeping the rest of that drop with its request.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn open_dropped_path(app: &mut TextureCraftApp, path: String, remaining: std::collections::VecDeque<std::path::PathBuf>) {
+    if remaining.is_empty() {
+        open_path(app, &path);
+    } else if app.session.modified {
+        ask_to_save(app, crate::state::Unsaved::OpenDropped { path, remaining: std::sync::Arc::new(remaining) });
+    } else {
+        open_project(app, &path, remaining);
+    }
 }
 
 /// Open a checked recovery selection, or keep it for revalidation after the save prompt
@@ -827,22 +871,20 @@ pub(crate) fn recover_path(app: &mut TextureCraftApp, copy: texturecraft_engine:
         return;
     }
 
-    open_project(app, &copy.path);
+    open_project(app, &copy.path, Default::default());
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn finish_recovery_open(app: &mut TextureCraftApp, copy: &texturecraft_engine::autosave_cmds::AutosaveCopy, version: u64) {
     if crate::autosave_recovery::checked_version(app, copy, Some(version)).is_some() {
-        open_project(app, &copy.path);
+        open_project(app, &copy.path, Default::default());
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn open_project(app: &mut TextureCraftApp, path: &str) {
-    if app.run("file.open", json!({"path": path})).is_some() {
-        remember(app, path);
-        app.ui.mode = Mode::Painting;
-    } else {
+fn open_project(app: &mut TextureCraftApp, path: &str, remaining: std::collections::VecDeque<std::path::PathBuf>) {
+    let after = crate::background_load::AfterLoad::Open { path: path.into() };
+    if !app.start_load(json!({"path": path}), after, remaining) {
         app.recovery_failed(path);
     }
 }

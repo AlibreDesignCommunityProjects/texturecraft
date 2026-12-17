@@ -93,6 +93,7 @@ mod pen_pressure;
 mod polygon_fill;
 mod popup_press_close;
 mod project_config;
+mod project_loading;
 mod properties_lists;
 mod properties_min_width;
 mod properties_popup;

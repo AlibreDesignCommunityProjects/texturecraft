@@ -136,13 +136,19 @@ impl Windows {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Unsaved {
     Quit,
-    /// A menu command (Open, Close, Open sample project).
+    /// Close, or Open in the browser before a path is available.
     Command(String),
     /// Create from the New project form that requested confirmation.
     CreateProject(u64),
     /// Open this project or mesh file.
     #[cfg(not(target_arch = "wasm32"))]
     Open(String),
+    /// Open a dropped project before continuing the same drop.
+    #[cfg(not(target_arch = "wasm32"))]
+    OpenDropped {
+        path: String,
+        remaining: std::sync::Arc<std::collections::VecDeque<std::path::PathBuf>>,
+    },
     /// Recheck the recovery selection after the prompt before opening its archive
     #[cfg(not(target_arch = "wasm32"))]
     Recover {

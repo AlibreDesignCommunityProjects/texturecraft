@@ -477,12 +477,11 @@ fn refresh_specs(app: &mut TextureCraftApp) {
 /// From a panel's left edge to its contents' text (an empty panel's note)
 pub(crate) const HEADER_TITLE_LEFT: f32 = 12.0;
 
-/// Whether one of TextureCraft's own modal layers or the update dialogs hold the input, so the
-/// panels floated into windows of their own do not take it (`FrameInput::app_modal`).
+/// Whether the main window holds input from floating panels (`FrameInput::app_modal`).
 pub(crate) fn input_blocked(app: &TextureCraftApp, context: &egui::Context) -> bool {
     let modal = crate::held_dialogs::HeldDialogs::input_layer(context, &app.ui.windows).is_some();
     #[cfg(not(target_arch = "wasm32"))]
-    let modal = modal || crate::updates_ui::blocks_input(app);
+    let modal = modal || app.loading() || crate::updates_ui::blocks_input(app);
     modal
 }
 
