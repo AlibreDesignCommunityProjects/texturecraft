@@ -1,6 +1,8 @@
 //! Panel bodies of the right column: Texture Sets, Layers, Texture Set Settings, Properties
 //! (hosted as dock tabs by `docking`).
 
+use std::collections::BTreeSet;
+
 use egui::{Color32, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
 use egui_phosphor::regular as ic;
 use serde_json::{Value, json};
@@ -71,6 +73,9 @@ pub(crate) fn layers(app: &mut TextureCraftApp, ui: &mut Ui) {
         app.layer_panel.expanded_effects = None;
     }
 
+    // Collect once for the stack, including instances in other texture sets
+    let sources: BTreeSet<_> = app.session.doc.project.layers.values().filter_map(Layer::instance_source).collect();
+
     // Apply each step directly so scrolling stops when the pointer leaves the edge
     const LAYERS_SCROLL: &str = "layers_scroll";
     let dragging = layer_drop_drag(ui);
@@ -87,7 +92,7 @@ pub(crate) fn layers(app: &mut TextureCraftApp, ui: &mut Ui) {
     scroll.show_viewport(ui, |ui, viewport| {
         let mut count = 0;
         for id in stack {
-            layer_tree(app, ui, id, 0, &mut count);
+            layer_tree(app, ui, id, 0, &mut count, &sources);
         }
 
         // Empty space keeps the selection and drops below the rows
@@ -354,9 +359,10 @@ const DROP_STROKE: f32 = 2.0;
 const THUMB_CHECKER_CELLS: usize = 4;
 
 /// Keep both thumbnail targets inside the row before spending space on indentation
-fn layer_thumbnail_layout(width: f32, depth: usize, folder: bool, preferred_size: f32) -> (f32, f32) {
+fn layer_thumbnail_layout(width: f32, depth: usize, folder: bool, preferred_size: f32, linked: bool) -> (f32, f32) {
     let controls = ROW_LEFT_PADDING + LAYER_EYE_COLUMN_WIDTH + if folder { FOLDER_CARET_SIZE } else { 0.0 };
-    let thumbnail_space = (width - controls - THUMBNAIL_SPACING - ROW_CONTROL_GAP).max(0.0);
+    let link_space = if linked { THUMBNAIL_GAP + MIN_NAME_WIDTH } else { 0.0 };
+    let thumbnail_space = (width - controls - THUMBNAIL_SPACING - ROW_CONTROL_GAP - link_space).max(0.0);
     let size = preferred_size.min(thumbnail_space * 0.5);
     let indent = (depth as f32 * INDENT).min((thumbnail_space - size * 2.0).max(0.0));
     (indent, size)
@@ -386,12 +392,12 @@ fn mask_effects(project: &Project, layer: LayerId) -> &[Effect] {
     project.layers.get(&project.mask_owner(layer)).and_then(|owner| owner.mask.as_ref()).map_or(&[], |mask| mask.effects.as_slice())
 }
 
-fn layer_tree(app: &mut TextureCraftApp, ui: &mut Ui, id: LayerId, depth: usize, count: &mut usize) {
+fn layer_tree(app: &mut TextureCraftApp, ui: &mut Ui, id: LayerId, depth: usize, count: &mut usize, sources: &BTreeSet<LayerId>) {
     let Some(layer) = app.session.doc.project.layers.get(&id).cloned() else { return };
 
     let index = *count;
     *count += 1;
-    layer_row(app, ui, &layer, depth, index);
+    layer_row(app, ui, &layer, depth, index, sources.contains(&id));
 
     if let Some((open_layer, in_mask)) = app.layer_panel.expanded_effects
         && open_layer == id
@@ -419,7 +425,7 @@ fn layer_tree(app: &mut TextureCraftApp, ui: &mut Ui, id: LayerId, depth: usize,
         && depth < MAX_LAYER_TREE_DEPTH
     {
         for child in children.iter().rev() {
-            layer_tree(app, ui, *child, depth + 1, count);
+            layer_tree(app, ui, *child, depth + 1, count, sources);
         }
     }
 }
@@ -452,7 +458,7 @@ fn draw_thumbnail(ui: &Ui, app: &mut TextureCraftApp, rect: Rect, target: ThumbT
 }
 
 /// The row of `layer` at folder depth `depth`, the `index`th row of the stack (rows alternate shades).
-fn layer_row(app: &mut TextureCraftApp, ui: &mut Ui, layer: &Layer, depth: usize, index: usize) {
+fn layer_row(app: &mut TextureCraftApp, ui: &mut Ui, layer: &Layer, depth: usize, index: usize, has_instances: bool) {
     let tokens = Tokens::get(ui.ctx());
     let selected = app.session.selected_layer() == Some(layer.id);
 
@@ -487,7 +493,8 @@ fn layer_row(app: &mut TextureCraftApp, ui: &mut Ui, layer: &Layer, depth: usize
     };
     painter.rect_filled(rect, 0.0, background);
     let solo = app.session.solo.filter(|solo| solo.layer == layer.id);
-    let (indent, thumbnail_size) = layer_thumbnail_layout(rect.width(), depth, layer.is_group(), preferred_size);
+    let (indent, thumbnail_size) =
+        layer_thumbnail_layout(rect.width(), depth, layer.is_group(), preferred_size, has_instances || layer.instance_source().is_some());
 
     // Folder contents hang off lines down the left without crossing compact row controls
     let line = Stroke::new(FOLDER_LINE_WIDTH, tokens.button_border.gamma_multiply(FOLDER_LINE_FADE));
@@ -688,6 +695,7 @@ fn layer_row(app: &mut TextureCraftApp, ui: &mut Ui, layer: &Layer, depth: usize
         }
     }
     let renaming = app.ui.rename.as_ref().is_some_and(|(id, _)| *id == layer.id.0);
+    let mut link_clicked = false;
     if renaming {
         let mut editor_ui = ui.new_child(egui::UiBuilder::new().max_rect(name_rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
         if let Some((_, text)) = app.ui.rename.as_mut() {
@@ -720,19 +728,31 @@ fn layer_row(app: &mut TextureCraftApp, ui: &mut Ui, layer: &Layer, depth: usize
             LayerKind::Instance { .. } => "Instance",
         });
         let effects = layer.content_effects.len() + mask.map_or(0, |(_, _, count)| count);
+        let mut left = name_rect.left();
+        if source.is_some() || has_instances {
+            let link = Rect::from_min_size(pos2(left, rect.center().y + NAME_LINE_GAP), vec2(MIN_NAME_WIDTH, MIN_NAME_WIDTH));
+            let label = trf("Show linked layers for {name}", &[("name", &layer.name)]);
+            let response = ui.interact(link, ui.scope_id().with(("layer_link", layer.id.0)), Sense::click()).on_hover_text(&label);
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+            crate::property_sheet::paint_keyboard_focus(ui, &response, &tokens);
+            let color = if response.hovered() { tokens.text_strong } else { tokens.accent };
+            painter.text(link.center(), egui::Align2::CENTER_CENTER, ic::LINK_SIMPLE, egui::FontId::proportional(EYE_FONT_SIZE), color);
+            link_clicked = response.clicked();
+            left = link.right();
+        }
         let subtitle = match (source, effects) {
-            (Some(source), _) => format!("{kind} · {} {source}", ic::LINK_SIMPLE),
+            (Some(source), _) => format!("{kind} · {source}"),
             (None, 0) => kind.to_string(),
             (None, 1) => format!("{kind} · {}", tr("1 effect")),
             (None, count) => format!("{kind} · {}", trf("{count} effects", &[("count", &count)])),
         };
-        let subtitle = elided(&painter, subtitle, LAYER_SUBTITLE_FONT_SIZE, tokens.text_dim, name_rect.width());
+        let subtitle = elided(&painter, subtitle, LAYER_SUBTITLE_FONT_SIZE, tokens.text_dim, name_rect.right() - left);
 
         // A name or subtitle cut short by a narrow panel is shown in full on hover
         if name_elided || subtitle.elided {
             row.clone().on_hover_text(format!("{}\n{}", layer.name, subtitle.text()));
         }
-        painter.galley(pos2(name_rect.left(), rect.center().y + NAME_LINE_GAP), subtitle, tokens.text_dim);
+        painter.galley(pos2(left, rect.center().y + NAME_LINE_GAP), subtitle, tokens.text_dim);
     }
 
     // Blend mode and opacity of the displayed channel, stacked at the right
@@ -762,7 +782,11 @@ fn layer_row(app: &mut TextureCraftApp, ui: &mut Ui, layer: &Layer, depth: usize
     }
 
     // Interaction: select, rename, drag & drop, context menu
-    let on_control = eye_response.clicked() || content_response.clicked();
+    if link_clicked && app.run("layer.select", json!({"layer": layer.id.0, "target": "content"})).is_some() {
+        app.layer_panel.reveal_links = Some((app.session.project_id, layer.id));
+        app.ui.dock.focus(crate::docking::Panel::Properties);
+    }
+    let on_control = eye_response.clicked() || content_response.clicked() || link_clicked;
 
     // Shift or Ctrl/Cmd clicks in quick succession pick layers; only a plain double click renames
     let modifiers = ui.input(|input| input.modifiers);
@@ -1786,7 +1810,13 @@ pub(crate) fn properties(app: &mut TextureCraftApp, ui: &mut Ui) {
     let selection = properties_selection(app);
     crate::property_sheet::in_scope(ui, scope, |ui| {
         let area = egui::ScrollArea::vertical().id_salt("props").auto_shrink([false, false]);
-        let area = app.properties_scroll.prepare(area, ui.scope_id(), selection);
+        let mut area = app.properties_scroll.prepare(area, ui.scope_id(), selection);
+        if let Some((project, layer)) = app.layer_panel.reveal_links.take()
+            && project == app.session.project_id
+            && app.session.selected_layer() == Some(layer)
+        {
+            area = area.vertical_scroll_offset(0.0);
+        }
         let offset_points = properties_scrolled(app, ui, area, PastEnd::Always);
         app.properties_scroll.remember(selection, offset_points);
     });
@@ -1882,6 +1912,8 @@ pub(crate) fn properties_contents(app: &mut TextureCraftApp, ui: &mut Ui) {
         return;
     }
 
+    let layer_properties_complete =
+        app.session.target == StackTarget::Content && app.session.selected_layer().is_some_and(|id| crate::instance_properties::linked_layers(app, ui, id));
     let selected = app.session.selected_layer();
     let tool = app.session.tool.tool;
     let tool_usable = app.session.tool_usable(tool);
@@ -1890,6 +1922,9 @@ pub(crate) fn properties_contents(app: &mut TextureCraftApp, ui: &mut Ui) {
     match (selected.and_then(|id| app.session.project().layers.get(&id)), app.session.target) {
         // Polygon fill keeps its own settings on any target it can fill
         _ if tool == Tool::PolygonFill && tool_usable => legacy_body(ui, |ui| polygon_fill_properties(app, ui)),
+
+        // The list replaces an instance's layer settings, but tools can still edit the quick mask
+        _ if layer_properties_complete => {}
         (Some(layer), StackTarget::Effect(effect)) if mask_fill_of(&app.session.doc.project, effect).is_some() => {
             let layer_id = layer.id;
             mask_fill_properties(app, ui, layer_id, effect);
@@ -1903,10 +1938,6 @@ pub(crate) fn properties_contents(app: &mut TextureCraftApp, ui: &mut Ui) {
             fill_properties(app, ui, &snapshot);
         }
         (Some(layer), StackTarget::Content) if layer.is_group() => crate::folder_properties::folder_properties(app, ui, layer.id),
-        (Some(layer), StackTarget::Content) if layer.instance_source().is_some() => {
-            let snapshot = layer.clone();
-            crate::instance_properties::instance_properties(app, ui, &snapshot);
-        }
         (Some(layer), StackTarget::Mask) => {
             let layer_id = layer.id;
 
@@ -2813,12 +2844,27 @@ mod layer_layout_tests {
     use super::*;
 
     #[test]
+    fn linked_layers_reserve_space_for_the_link_in_narrow_nested_rows() {
+        for width in [120.0, 180.0, 260.0] {
+            for depth in [0, 2, 12] {
+                for folder in [false, true] {
+                    let row = Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 48.0));
+                    let (indent, size) = layer_thumbnail_layout(width, depth, folder, 36.0, true);
+                    let left = ROW_LEFT_PADDING + indent + LAYER_EYE_COLUMN_WIDTH + if folder { FOLDER_CARET_SIZE } else { 0.0 };
+                    let (name, _) = layer_name_layout(row, left + size * 2.0 + THUMBNAIL_SPACING + THUMBNAIL_GAP);
+                    assert!(name.width() >= MIN_NAME_WIDTH, "link lost at width={width}, depth={depth}, folder={folder}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn narrow_nested_rows_keep_thumbnail_and_secondary_controls_separate() {
         for width in [120.0, 180.0, 260.0, 400.0] {
             for depth in 0..=12 {
                 for folder in [false, true] {
                     let row = Rect::from_min_size(pos2(100.0, 20.0), vec2(width, 48.0));
-                    let (indent, size) = layer_thumbnail_layout(width, depth, folder, 36.0);
+                    let (indent, size) = layer_thumbnail_layout(width, depth, folder, 36.0, false);
                     let content_left = row.left() + 7.0 + indent + 20.0 + if folder { 14.0 } else { 0.0 };
                     let content = Rect::from_min_size(pos2(content_left, row.top() + 6.0), vec2(size, size));
                     let mask = content.translate(vec2(size + 4.0, 0.0));
@@ -2862,7 +2908,7 @@ mod layer_layout_tests {
     #[test]
     fn ordinary_rows_keep_preferred_sizes_and_secondary_controls() {
         let row = Rect::from_min_size(pos2(0.0, 0.0), vec2(300.0, 48.0));
-        let (indent, size) = layer_thumbnail_layout(row.width(), 2, false, 36.0);
+        let (indent, size) = layer_thumbnail_layout(row.width(), 2, false, 36.0, false);
         let (_, show_blend) = layer_name_layout(row, 7.0 + indent + 20.0 + size * 2.0 + 4.0 + 8.0);
 
         assert_eq!(indent, 28.0);
