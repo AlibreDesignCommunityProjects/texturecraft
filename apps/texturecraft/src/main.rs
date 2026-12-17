@@ -252,9 +252,23 @@ fn saved_prefs(ui_file: Option<&std::path::Path>, persistence_path: Option<&std:
     }
 
     let file = persistence_path.map(std::path::Path::to_path_buf).or_else(|| storage_dir().map(|folder| folder.join("app.ron")));
-    let saved = file.and_then(|file| std::fs::read_to_string(file).ok());
+    let saved = file.and_then(|file| read_saved_prefs(&file, diagnostic_warning));
     let entries = saved.and_then(|text| ron::from_str::<std::collections::HashMap<String, String>>(&text).ok());
     entries.and_then(|entries| ron::from_str::<UiState>(entries.get("ui")?).ok()).map(|ui| ui.prefs).unwrap_or_default()
+}
+
+/// The saved preferences file's text. A missing file quietly means there is none; any other
+/// failure is passed to `warn` with the path and the error (never the contents), and startup
+/// falls back to the defaults as before.
+fn read_saved_prefs(file: &std::path::Path, warn: impl FnOnce(&str)) -> Option<String> {
+    match std::fs::read_to_string(file) {
+        Ok(text) => Some(text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => {
+            warn(&format!("cannot read the saved preferences {}: {error}", file.display()));
+            None
+        }
+    }
 }
 
 /// The app with the window chrome that needs the native window: the Windows borderless guard, and the native window
@@ -689,6 +703,19 @@ fn append_line(file: &std::path::Path, msg: &str) -> bool {
     file.parent().is_some_and(|d| std::fs::create_dir_all(d).is_ok()) && open().and_then(|mut f| writeln!(f, "[{secs}] {}: {msg}", version())).is_ok()
 }
 
+/// A warning the app carries on past, before its window opens or outside it: printed and appended
+/// to the same `errors.log` as [`fatal`]'s errors, since the desktop app installs no `log` sink and
+/// the Windows build has no console.
+fn diagnostic_warning(msg: &str) {
+    report_warning(error_log().as_deref(), msg);
+}
+
+/// Print `msg` as a warning and append it to `log`; true when it was written there.
+fn report_warning(log: Option<&std::path::Path>, msg: &str) -> bool {
+    eprintln!("texturecraft: warning: {msg}");
+    log.is_some_and(|file| append_line(file, &format!("warning: {msg}")))
+}
+
 /// An error that ends the app: printed, logged, and (with `dialog`) shown in a message box, since
 /// the Windows desktop app has no console and would otherwise close without a word.
 fn fatal(msg: &str, dialog: bool) {
@@ -862,6 +889,33 @@ mod tests {
         assert!(lines[0].ends_with(&format!("{}: first", version())) && lines[1].ends_with(": second"), "{text}");
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(!append_line(std::path::Path::new(""), "no folder"), "a path without a folder is refused");
+    }
+
+    /// Before the window there is no `log` sink: a warning reaches the errors log beside the settings.
+    #[test]
+    fn startup_warnings_are_appended_to_the_errors_log() {
+        let dir = std::env::temp_dir().join(format!("texturecraft-warning-test-{}", std::process::id()));
+        let file = dir.join("errors.log");
+        assert!(report_warning(Some(&file), "cannot read the saved preferences"));
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("warning: cannot read the saved preferences"), "{text}");
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(!report_warning(None, "no settings folder"), "without a folder the warning is only printed");
+    }
+
+    /// An unreadable preferences file is reported (path, not contents); a missing one is not.
+    #[test]
+    fn unreadable_saved_preferences_warn_and_missing_ones_stay_quiet() {
+        let file = std::env::temp_dir().join(format!("texturecraft-unreadable-prefs-{}.ron", std::process::id()));
+        std::fs::write(&file, [b'(', 0xff, b')']).unwrap();
+        let mut warnings = Vec::new();
+        assert_eq!(read_saved_prefs(&file, |warning| warnings.push(warning.to_owned())), None);
+        assert!(warnings.len() == 1 && warnings[0].contains(&file.display().to_string()), "{warnings:?}");
+        std::fs::remove_file(&file).unwrap();
+
+        let mut warnings = Vec::new();
+        assert_eq!(read_saved_prefs(&file, |warning| warnings.push(warning.to_owned())), None);
+        assert!(warnings.is_empty(), "a missing file is the normal first start: {warnings:?}");
     }
 
     #[test]
