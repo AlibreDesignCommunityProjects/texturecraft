@@ -338,6 +338,120 @@ fn a_flat_cage_override_is_validated_in_the_destination_unit() {
 }
 
 #[test]
+fn flat_cage_distances_take_precedence_over_nested_distances() {
+    let outcomes = [("max_frontal", "maxFrontal"), ("max_rear", "maxRear")].map(|(nested, flat)| {
+        let mut session = session_with_longest_side(1.0);
+        let relative = json!({"patch": {"cage": {"relative_to_bounding_box": true}}});
+        execute(&mut session, "bake.settings", &relative).unwrap();
+        execute(&mut session, "bake.settings", &json!({(flat): 0.5})).unwrap();
+        let patch = json!({"cage": {"relative_to_bounding_box": false, (nested): 0.5}});
+        let before = session.doc.project.clone();
+
+        for ignored in [json!(null), json!(1e100)] {
+            let result = execute(&mut session, "bake.settings", &json!({"patch": patch, (flat): ignored}));
+            assert!(result.is_err());
+            assert_eq!(session.doc.project, before);
+        }
+
+        let result = execute(&mut session, "bake.settings", &json!({"patch": patch, (flat): 0.02}));
+        result.map(|_| {
+            for set in &session.doc.project.texture_sets {
+                assert!(!set.bake.cage.relative_to_bounding_box);
+                assert_eq!(json!(set.bake.cage)[nested], json!(0.02_f32));
+            }
+        })
+    });
+
+    assert!(outcomes.iter().all(Result::is_ok), "valid flat frontal and rear overrides must both apply: {outcomes:?}");
+}
+
+#[test]
+fn synced_distance_edits_validate_each_partners_destination_units() {
+    let cases = [
+        ("bake.settings", "/cage", "max_frontal", "frontal distance", 5.0, 0.02),
+        ("bake.settings", "/cage", "max_rear", "rear distance", 5.0, 0.02),
+        ("bake.settings", "/maps/ao/parameters/rays", "max_distance", "maximum occluder distance", 50.0, 0.5),
+        ("bake.settings", "/maps/thickness/parameters/rays", "max_distance", "maximum occluder distance", 50.0, 0.5),
+        ("bake.settings", "/maps/bent_normal/parameters/rays", "max_distance", "maximum occluder distance", 50.0, 0.5),
+        ("bake.run", "/maps/curvature/parameters/mesh", "sampling_radius", "sampling radius", 50.0, 5.0),
+    ];
+    let outcomes = cases.map(|(command, path, field, expected_error, too_far, fits_both)| {
+        let mut session = session_with_longest_side(180.0);
+        let patch_for = |session: &Session, ts: usize| {
+            let model = json!(session.doc.project.texture_sets[ts].bake);
+            model.pointer(path).unwrap().clone()
+        };
+        let patch = |relative, distance| {
+            let mut patch = json!({});
+            let mut section = &mut patch;
+            for key in path.split('/').skip(1) {
+                section = &mut section[key];
+            }
+            *section = json!({(field): distance});
+            if let Some(relative) = relative {
+                section["relative_to_bounding_box"] = json!(relative);
+            }
+            patch
+        };
+        for (ts, relative) in [(0, false), (1, true)] {
+            let params = json!({"ts": ts, "exactTargets": true, "patch": patch(Some(relative), fits_both / 2.0)});
+            execute(&mut session, "bake.settings", &params).unwrap();
+        }
+        let before = session.doc.project.clone();
+        let history = session.history_labels();
+
+        let params = |distance| json!({"ts": 0, "resolution": 16, "maps": ["opacity"], "cpu": true, "patch": patch(None, distance)});
+        let result = execute(&mut session, command, &params(too_far));
+        let Err(error) = result else { return Some(format!("{path}/{field}: {command} accepted {too_far}")) };
+
+        assert!(error.to_string().contains(expected_error), "{error}");
+        assert_eq!(session.doc.project, before);
+        assert_eq!(session.history_labels(), history);
+        assert!(session.bake_log.maps.is_empty());
+
+        execute(&mut session, command, &params(fits_both)).unwrap();
+        for (ts, relative) in [(0, false), (1, true)] {
+            let section = patch_for(&session, ts);
+            assert_eq!(section[field], json!(fits_both as f32));
+            assert_eq!(section["relative_to_bounding_box"], json!(relative));
+        }
+        None
+    });
+
+    assert!(outcomes.iter().all(Option::is_none), "out-of-range sync writes: {outcomes:?}");
+}
+
+#[test]
+fn synced_short_form_distances_keep_the_wider_destination_limits() {
+    let mut session = session_with_longest_side(180.0);
+    for (ts, relative) in [(0, false), (1, true)] {
+        let params = json!({"ts": ts, "exactTargets": true, "patch": {
+            "cage": {"relative_to_bounding_box": relative},
+            "maps": {"ao": {"parameters": {"rays": {"relative_to_bounding_box": relative}}}},
+        }});
+        execute(&mut session, "bake.settings", &params).unwrap();
+    }
+    let before = session.doc.project.clone();
+
+    for (params, field) in
+        [(json!({"ts": 0, "maxFrontal": 2.0}), "frontal distance"), (json!({"ts": 0, "ao": {"maxDistance": 50.0}}), "maximum occluder distance")]
+    {
+        let error = execute(&mut session, "bake.settings", &params).unwrap_err();
+        assert!(error.to_string().contains(field), "{error}");
+        assert_eq!(session.doc.project, before);
+    }
+
+    let short = json!({"ts": 0, "maxFrontal": 0.5, "ao": {"maxDistance": 5.0, "rays": 300}, "dilation": 192});
+    execute(&mut session, "bake.settings", &short).unwrap();
+
+    let partner = &session.doc.project.texture_sets[1].bake;
+    assert_eq!(partner.cage.max_frontal, 0.5);
+    assert_eq!(partner.maps.ao.parameters.rays.max_distance, 5.0);
+    assert_eq!(partner.maps.ao.parameters.rays.rays, 300);
+    assert_eq!(partner.common.dilation, 192);
+}
+
+#[test]
 fn a_curvature_unit_switch_clamps_only_radii_outside_the_destination_range() {
     let mut session = session_with_longest_side(180.0);
     for (ts, radius) in [(0, 50.0), (1, 2.0)] {

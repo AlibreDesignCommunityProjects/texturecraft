@@ -3,7 +3,7 @@
 use egui::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use serde_json::json;
+use serde_json::{Value, json};
 use texturecraft_engine::core::{BakeAntialiasing, BakeResolution, BakedMap};
 use texturecraft_ui_egui::TextureCraftApp;
 use texturecraft_ui_egui::docking::Panel;
@@ -82,6 +82,64 @@ fn loading_a_preset_keeps_the_sets_include_in_bake_flag() {
     open_menu(&mut harness);
     click(&mut harness, "Plain");
     assert!(!harness.state().session.doc.project.texture_sets[0].bake.common.is_enabled);
+}
+
+fn preset_reloads_after_the_mesh_shrinks(large: Value, small: Value) {
+    let mut harness = harness();
+    let reimport = |app: &mut TextureCraftApp, longest_side: f32| {
+        let mut mesh = (*app.session.mesh).clone();
+        let (min, max) = mesh.bounds();
+        let scale = longest_side / (max - min).max_element();
+        for position in &mut mesh.positions {
+            *position *= scale;
+        }
+
+        let bytes = texturecraft_engine::formats::mesh_export::obj_bytes(&mesh, "scaled").unwrap();
+        let file = texturecraft_engine::formats::MeshFile { name: "scaled.obj".into(), bytes, warnings: Vec::new() };
+        app.session.reimport_mesh(Some(file), false).unwrap();
+    };
+    let current = |harness: &Harness<'_, TextureCraftApp>| harness.state().session.doc.project.texture_sets[0].bake.clone();
+    let app = harness.state_mut();
+    reimport(app, 180.0);
+    app.run("bake.settings", json!({"patch": large})).unwrap();
+    let original = current(&harness);
+
+    reimport(harness.state_mut(), 1.0);
+    assert_eq!(current(&harness), original, "reimport keeps the bake settings");
+    save_preset(&mut harness, "Original distances");
+    assert_eq!(harness.state().ui.bake_presets[0].settings, original);
+    let app = harness.state_mut();
+    app.run("bake.settings", json!({"patch": small})).unwrap();
+    assert!(app.run("bake.settings", json!({"patch": large})).is_none(), "ordinary edits use the current mesh limit");
+    assert_ne!(current(&harness), original);
+
+    open_menu(&mut harness);
+    click(&mut harness, "Original distances");
+
+    assert_eq!(current(&harness), original, "the preset restores the saved settings");
+    assert_eq!(harness.state().session.doc.project.texture_sets[1].bake.cage, original.cage);
+}
+
+#[test]
+fn a_preset_reloads_saved_scene_cage_distances_after_a_reimport() {
+    let cage = |distance| json!({"cage": {"relative_to_bounding_box": false, "max_frontal": distance, "max_rear": distance}});
+    preset_reloads_after_the_mesh_shrinks(cage(5.0), cage(0.02));
+}
+
+#[test]
+fn a_preset_reloads_saved_scene_occluder_distances_after_a_reimport() {
+    let occluder = |distance| {
+        let rays = json!({"relative_to_bounding_box": false, "max_distance": distance});
+        let map = json!({"parameters": {"rays": rays}});
+        json!({"maps": {"ao": map, "thickness": map, "bent_normal": map}})
+    };
+    preset_reloads_after_the_mesh_shrinks(occluder(50.0), occluder(5.0));
+}
+
+#[test]
+fn a_preset_reloads_a_saved_scene_curvature_radius_after_a_reimport() {
+    let curvature = |radius| json!({"maps": {"curvature": {"parameters": {"mesh": {"relative_to_bounding_box": false, "sampling_radius": radius}}}}});
+    preset_reloads_after_the_mesh_shrinks(curvature(50.0), curvature(5.0));
 }
 
 #[test]

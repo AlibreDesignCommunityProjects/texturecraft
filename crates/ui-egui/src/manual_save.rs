@@ -78,6 +78,10 @@ impl TextureCraftApp {
         true
     }
 
+    pub(crate) fn close_waiting_for_save(&self) -> bool {
+        self.save_job.as_ref().is_some_and(|job| job.quit_requested_by == Some(self.session.project_id))
+    }
+
     pub(crate) fn cancel_close_after_save(&mut self) {
         self.quit_after_stroke = None;
         if let Some(job) = &mut self.save_job {
@@ -224,6 +228,71 @@ mod tests {
 
     fn prompt_is_usable(h: &Harness<'_, TextureCraftApp>) -> bool {
         ["Save", "Don't save", "Cancel"].iter().all(|label| !h.get_by_label(label).accesskit_node().is_disabled())
+    }
+
+    fn with_a_running_rebake(h: &mut Harness<'_, TextureCraftApp>) {
+        use serde_json::json;
+
+        // The app harness uses a real stale map so a canceled job can become eligible again
+        let app = h.state_mut();
+        texturecraft_engine::execute(&mut app.session, "bake.run", &json!({"resolution": 16, "cpu": true, "maps": ["position"]})).unwrap();
+        app.run("bake.autoRebake", json!({"map": "position"})).unwrap();
+        let position_mode = &app.session.doc.project.texture_sets[0].bake.maps.position.parameters.normalization;
+        let changed_mode = if *position_mode == texturecraft_engine::core::PositionMode::BoundingBox { "boundingSphere" } else { "boundingBox" };
+        app.run("bake.settings", json!({"positionMode": changed_mode})).unwrap();
+        app.ui.mode = crate::state::Mode::Baking;
+        app.session.modified = false;
+        poll_rebake_until_settled(h);
+
+        assert!(h.state().bake.as_ref().is_some_and(|job| job.rebake.is_some()));
+    }
+
+    fn poll_rebake_until_settled(h: &mut Harness<'_, TextureCraftApp>) {
+        let context = h.ctx.clone();
+        let app = h.state_mut();
+        crate::auto_rebake::poll(app, &context);
+        app.last_time += 1.0;
+        crate::auto_rebake::poll(app, &context);
+    }
+
+    #[test]
+    fn quitting_while_saving_keeps_automatic_rebakes_stopped() {
+        let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut h = harness();
+        with_a_running_rebake(&mut h);
+        let file = temp_file("close-with-rebake");
+        let (task, sender) = start_held_save(&mut h, &file, true);
+
+        assert!(crate::windows::close_requested(h.state_mut()));
+        assert!(h.state().ui.windows.unsaved.is_none());
+        assert!(h.state().bake.is_none(), "Quit stops the previous rebake");
+        poll_rebake_until_settled(&mut h);
+
+        assert!(h.state().bake.is_none(), "the rebake must wait while Quit is pending");
+        assert!(finish(&mut h, task, &sender), "after saving, Quit can close the clean project");
+        assert!(h.state().ui.windows.unsaved.is_none());
+    }
+
+    #[test]
+    fn canceling_quit_while_saving_allows_an_automatic_rebake_again() {
+        let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut h = harness();
+        with_a_running_rebake(&mut h);
+        let file = temp_file("cancel-close-with-rebake");
+        let (_task, _sender) = start_held_save(&mut h, &file, true);
+        h.state_mut().session.modified = true;
+
+        request_close(&mut h);
+        assert!(h.state().close_waiting_for_save());
+
+        // The action buttons are disabled while the writer is active
+        h.get_by_label("Close window").click();
+        h.run_steps(2);
+        poll_rebake_until_settled(&mut h);
+
+        assert!(h.state().ui.windows.unsaved.is_none());
+        assert!(h.state().save_job.is_some());
+        assert!(h.state().bake.as_ref().is_some_and(|job| job.rebake.is_some()));
     }
 
     #[test]

@@ -31,7 +31,14 @@ pub(crate) fn poll(app: &mut TextureCraftApp, ctx: &egui::Context) {
     let loading = app.loading();
     #[cfg(target_arch = "wasm32")]
     let loading = false;
-    if app.ui.mode != state::Mode::Baking || loading || crate::bake_running::exit_pending(app) {
+
+    // A clean Quit can wait for a save with neither exit dialog open
+    #[cfg(not(target_arch = "wasm32"))]
+    let quitting_after_save = app.close_waiting_for_save();
+    #[cfg(target_arch = "wasm32")]
+    let quitting_after_save = false;
+
+    if app.ui.mode != state::Mode::Baking || loading || quitting_after_save || crate::bake_running::exit_pending(app) {
         app.auto_rebake.pending = None;
         return;
     }

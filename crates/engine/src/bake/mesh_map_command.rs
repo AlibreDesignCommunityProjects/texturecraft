@@ -569,6 +569,7 @@ fn apply_settings(settings: &mut BakeSettings, params: &Value, command: &str, ex
     }
 
     let width_before_resize = settings.common.resolution;
+    let cage_overrides = CAGE_DISTANCE_KEYS.map(|(_, flat)| f32p(params, flat));
     let flat_maximums = flat_occluder_distances(params);
     if let Some(patch) = params.get("patch") {
         if patch.get("sync").is_some() {
@@ -586,15 +587,20 @@ fn apply_settings(settings: &mut BakeSettings, params: &Value, command: &str, ex
         }
 
         convert_cage_distances_after_mode_change(settings, &mut updated, params, limits);
-        let flat_cage = if updated.cage.relative_to_bounding_box != settings.cage.relative_to_bounding_box {
-            CAGE_DISTANCE_KEYS.map(|(nested, flat)| patch["cage"].get(nested).is_none() && f32p(params, flat).is_some())
-        } else {
-            [false; 2]
-        };
+        apply_flat_cage_distances(&mut updated, cage_overrides, limits);
         apply_flat_occluder_distances(&mut updated, flat_maximums, limits, command)?;
-        validate_model_settings(&updated, command, false, Some(settings), limits, flat_cage, flat_maximums.map(|value| value.is_some()))?;
+        validate_model_settings(
+            &updated,
+            command,
+            false,
+            Some(settings),
+            limits,
+            cage_overrides.map(|value| value.is_some()),
+            flat_maximums.map(|value| value.is_some()),
+        )?;
         *settings = updated;
     } else {
+        apply_flat_cage_distances(settings, cage_overrides, limits);
         apply_flat_occluder_distances(settings, flat_maximums, limits, command)?;
     }
 
@@ -682,13 +688,6 @@ fn apply_settings(settings: &mut BakeSettings, params: &Value, command: &str, ex
             "mesh" => CurvatureMethod::Mesh,
             _ => return Err(bad(command, "curvatureMethod must be normalMap or mesh")),
         };
-    }
-
-    let max_flat_cage_distance = flat_cage_limit(limits, settings.cage.relative_to_bounding_box);
-    for ((_, flat), setting) in CAGE_DISTANCE_KEYS.into_iter().zip([&mut settings.cage.max_frontal, &mut settings.cage.max_rear]) {
-        if let Some(value) = f32p(params, flat) {
-            *setting = value.clamp(0.0, max_flat_cage_distance);
-        }
     }
 
     for (key, setting) in [
@@ -787,6 +786,15 @@ fn flat_cage_limit(limits: BakeDistanceLimits, relative: bool) -> f32 {
     MAX_FLAT_CAGE_DISTANCE.max(limits.cage(relative))
 }
 
+fn apply_flat_cage_distances(settings: &mut BakeSettings, overrides: [Option<f32>; 2], limits: BakeDistanceLimits) {
+    let maximum = flat_cage_limit(limits, settings.cage.relative_to_bounding_box);
+    for (distance, value) in [&mut settings.cage.max_frontal, &mut settings.cage.max_rear].into_iter().zip(overrides) {
+        if let Some(value) = value {
+            *distance = value.clamp(0.0, maximum);
+        }
+    }
+}
+
 /// Switching the cage's Relative to Bounding Box converts each distance the caller leaves out from its value before, so the cage stays in place
 fn convert_cage_distances_after_mode_change(before: &BakeSettings, after: &mut BakeSettings, params: &Value, limits: BakeDistanceLimits) {
     let relative = after.cage.relative_to_bounding_box;
@@ -806,22 +814,6 @@ fn convert_cage_distances_after_mode_change(before: &BakeSettings, after: &mut B
     }
 }
 
-/// `settings` with the distance units of `before`, so a partner checks a copied value again only when its unit changed
-fn with_units_of(settings: &BakeSettings, before: &BakeSettings) -> BakeSettings {
-    let mut previous = settings.clone();
-    previous.cage.relative_to_bounding_box = before.cage.relative_to_bounding_box;
-    previous.maps.curvature.parameters.mesh.relative_to_bounding_box = before.maps.curvature.parameters.mesh.relative_to_bounding_box;
-    for (rays, rays_before) in [
-        (&mut previous.maps.ao.parameters.rays, &before.maps.ao.parameters.rays),
-        (&mut previous.maps.thickness.parameters.rays, &before.maps.thickness.parameters.rays),
-        (&mut previous.maps.bent_normal.parameters.rays, &before.maps.bent_normal.parameters.rays),
-    ] {
-        rays.relative_to_bounding_box = rays_before.relative_to_bounding_box;
-    }
-
-    previous
-}
-
 fn occluder_rays(settings: &BakeSettings) -> [RaySettings; 3] {
     [settings.maps.ao.parameters.rays, settings.maps.thickness.parameters.rays, settings.maps.bent_normal.parameters.rays]
 }
@@ -838,6 +830,9 @@ fn validate_model_settings(
     let range = |name: &str, value: f32, minimum: f32, maximum: f32| {
         if value.is_finite() && (minimum..=maximum).contains(&value) { Ok(()) } else { Err(bad(command, format!("{name} must be in {minimum}..={maximum}"))) }
     };
+
+    // A preset may contain scene distances saved before a mesh shrank
+    let restores_scene_distance = |relative: bool| from_preset && !relative;
 
     // Legacy flat-parameter values from presets may stay as they are, but an edit uses the ordinary limits
     let keeps_dilation = previous.is_some_and(|previous| previous.common.dilation == settings.common.dilation);
@@ -856,7 +851,7 @@ fn validate_model_settings(
 
         let keeps_distance = previous_rays
             .is_some_and(|previous| previous.max_distance == rays.max_distance && previous.relative_to_bounding_box == rays.relative_to_bounding_box);
-        let max_distance = if keeps_distance {
+        let max_distance = if keeps_distance || restores_scene_distance(rays.relative_to_bounding_box) {
             f32::MAX
         } else if from_preset || flat_override {
             flat_occluder_limit(limits, rays.relative_to_bounding_box)
@@ -882,20 +877,12 @@ fn validate_model_settings(
         let previous = &previous.maps.curvature.parameters.mesh;
         previous.sampling_radius == curvature.mesh.sampling_radius && previous.relative_to_bounding_box == curvature.mesh.relative_to_bounding_box
     });
-    let max_radius = if keeps_radius { f32::MAX } else { limits.sampling_radius(curvature.mesh.relative_to_bounding_box) };
+    let relative_radius = curvature.mesh.relative_to_bounding_box;
+    let max_radius = if keeps_radius || restores_scene_distance(relative_radius) { f32::MAX } else { limits.sampling_radius(relative_radius) };
     range("sampling radius", curvature.mesh.sampling_radius, MIN_POSITIVE_SETTING, max_radius)?;
 
     // An unchanged distance stays valid after a reimport shrinks the mesh
     let relative = settings.cage.relative_to_bounding_box;
-    let cage_limit = |unchanged: bool| {
-        if unchanged {
-            f32::MAX
-        } else if from_preset {
-            flat_cage_limit(limits, relative)
-        } else {
-            limits.cage(relative)
-        }
-    };
     let keeps_unit = previous.is_some_and(|previous| previous.cage.relative_to_bounding_box == settings.cage.relative_to_bounding_box);
     let keeps_frontal = keeps_unit && previous.is_some_and(|previous| previous.cage.max_frontal == settings.cage.max_frontal);
     let keeps_rear = keeps_unit && previous.is_some_and(|previous| previous.cage.max_rear == settings.cage.max_rear);
@@ -903,10 +890,14 @@ fn validate_model_settings(
         ("frontal distance", settings.cage.max_frontal, keeps_frontal, flat_cage_overrides[0]),
         ("rear distance", settings.cage.max_rear, keeps_rear, flat_cage_overrides[1]),
     ] {
-        // Flat overrides are clamped to their legacy range
-        if !flat_override {
-            range(name, value, 0.0, cage_limit(keeps_distance))?;
-        }
+        let maximum = if keeps_distance || restores_scene_distance(relative) {
+            f32::MAX
+        } else if from_preset || flat_override {
+            flat_cage_limit(limits, relative)
+        } else {
+            limits.cage(relative)
+        };
+        range(name, value, 0.0, maximum)?;
     }
 
     for (name, value, minimum, maximum) in [
@@ -1054,6 +1045,21 @@ fn adjust_synced_distance_patch(before: &BakeSettings, settings: &BakeSettings, 
     }
 }
 
+fn partner_validation_baseline(before: &BakeSettings, updated: &BakeSettings) -> BakeSettings {
+    let mut previous = before.clone();
+
+    // Copied counts already passed validation on their targets and may come from the wider short form
+    previous.common.dilation = updated.common.dilation;
+    for (rays, updated) in [&mut previous.maps.ao.parameters.rays, &mut previous.maps.thickness.parameters.rays, &mut previous.maps.bent_normal.parameters.rays]
+        .into_iter()
+        .zip(occluder_rays(updated))
+    {
+        rays.rays = updated.rays;
+    }
+
+    previous
+}
+
 /// `targets` plus every set sharing a sync group with a target, which takes the fields the target changed in that group; fails when a set's values come out inconsistent
 fn with_sync_partners(
     project: &texturecraft_core::Project,
@@ -1078,6 +1084,7 @@ fn with_sync_partners(
     let has_model = params.get("model").is_some();
     let preset_model = has_model && boolp(params, "preset") == Some(true);
     let clamp_partner_radius = !has_model && params.pointer(SAMPLING_RADIUS_PATH).is_none();
+    let flat_cage_overrides = CAGE_DISTANCE_KEYS.map(|(_, flat)| f32p(params, flat).is_some());
     let flat_maximums = flat_occluder_distances(params);
     let flat_occluder_overrides = flat_maximums.map(|value| value.is_some());
 
@@ -1147,13 +1154,8 @@ fn with_sync_partners(
 
     // A copied value can conflict with a partner's retained settings
     for (partner, settings) in &next {
-        let units_before = project.texture_sets.get(*partner).map(|set| with_units_of(settings, &set.bake));
-        let flat_cage = if units_before.as_ref().is_some_and(|before| before.cage.relative_to_bounding_box != settings.cage.relative_to_bounding_box) {
-            CAGE_DISTANCE_KEYS.map(|(_, flat)| f32p(params, flat).is_some())
-        } else {
-            [false; 2]
-        };
-        validate_model_settings(settings, command, preset_model, Some(units_before.as_ref().unwrap_or(settings)), limits, flat_cage, flat_occluder_overrides)?;
+        let previous = project.texture_sets.get(*partner).map(|set| partner_validation_baseline(&set.bake, settings));
+        validate_model_settings(settings, command, preset_model, previous.as_ref(), limits, flat_cage_overrides, flat_occluder_overrides)?;
     }
 
     next.extend(targets);
