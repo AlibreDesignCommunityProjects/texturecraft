@@ -34,7 +34,6 @@ pub fn show(app: &mut TextureCraftApp, ctx: &egui::Context) {
     crate::keymap::window(app, ctx);
     crate::export_window::show(app, ctx);
     crate::mesh_export_options::show(app, ctx);
-    crate::instance_targets::show(app, ctx);
     #[cfg(target_arch = "wasm32")]
     export_mesh(app, ctx);
     crate::pbr_import::window(app, ctx);

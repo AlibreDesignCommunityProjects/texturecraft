@@ -56,15 +56,6 @@ viewport point, top first (`{layers: [{layer, name, channels}]}`, in the shown c
 `layer.pickAt {x, y, viewport?, layer?}` selects the top one, or `layer` if it is listed there.
 Both commands skip hidden texture sets and respect solo. A folder instance is listed by its own
 row, with the channels drawn by its source.
-
-`layer.instantiateSets {layer?, textureSets: [indices]}` creates linked instances on top of
-the chosen texture sets in one undo step. Supply distinct zero-based indices excluding
-the source layer's set. An explicit `layer` must be an unsigned integer ID and can belong to
-a different set, even when the active set has no selection. Only omitting `layer` uses the
-selected layer. A string or `null` is an error.
-The reply lists the new layer IDs in texture set order in `layers`.
-The original `layer.instantiateAll` still targets every other set.
-
 `layer.flatten {layer}` on a folder replies with a new fill layer above it holding the folder's
 result as image resources, and hides the folder; it is refused for a texture set with several UV
 tiles, for a visible folder holding an anchor point that a layer outside it reads, and for a
