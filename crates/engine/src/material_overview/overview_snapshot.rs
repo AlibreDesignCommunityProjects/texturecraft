@@ -85,7 +85,7 @@ impl OverviewSnapshot {
             let has_coverage = gbuf.tri.iter().any(|&triangle| triangle != texturecraft_geom::NO_TRI);
             let padding = crate::session::DisplayPadding::new(&self.mesh, set, gbuf, has_coverage, block);
             padding.apply_to_tiles(&mut composite, &tiles);
-            let maps = pack_overview(&composite, &self.baked, set.ao_mixing, &channels, &tiles);
+            let maps = pack_overview(&composite, &self.baked.for_display(set.normal_mixing), set.ao_mixing, &channels, &tiles);
             Some(MaterialOverview { size: (width, height), maps })
         })
     }

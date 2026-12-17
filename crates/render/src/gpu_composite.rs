@@ -3511,6 +3511,7 @@ mod paint_window_tests {
             display_outputs: 0,
             glossiness: false,
             mix_baked_ao: false,
+            normal_mixing: Default::default(),
             ambient_occlusion: false,
             seam_crossings: None,
             mask_preview: false,

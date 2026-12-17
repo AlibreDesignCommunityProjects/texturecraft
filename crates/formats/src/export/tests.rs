@@ -204,6 +204,26 @@ fn directx_flips_green() {
 }
 
 #[test]
+fn replace_normal_exports_flat_or_painted_detail_and_retains_the_bake() {
+    let mut fx = Fx::new(&[Channel::Normal, Channel::Height]);
+    fx.project.texture_sets[0].baked.insert(BakedMap::Normal);
+    fx.baked.resolution = 1;
+    fx.baked.maps.insert(BakedMap::Normal, std::sync::Arc::new(vec![0.8, 0.5, 0.9]));
+    let pixel = |fx: &Fx| decode(find(&fx.render_preset("Separate maps"), "_normal.png")).to_rgb8().get_pixel(30, 30).0;
+    assert!(pixel(&fx)[0] > 190);
+    fx.set_all(Channel::Height, |x, _| [x as f32 / 64.0; 3]);
+    fx.project.texture_sets[0].normal_mixing = texturecraft_core::NormalMixing::Replace;
+    assert_eq!(pixel(&fx), [128, 128, 255]);
+    fx.set_all(Channel::Normal, |_, _| [0.5, 0.8, 0.9]);
+    let painted = pixel(&fx);
+    assert_eq!(painted[0], 128);
+    assert!(painted[1] > 190);
+    fx.project.texture_sets[0].normal_mixing = texturecraft_core::NormalMixing::Combine;
+    fx.project.texture_sets[0].height_strength = 0.0;
+    assert!(pixel(&fx)[0] > 175);
+}
+
+#[test]
 fn height_becomes_normal_detail() {
     let mut fx = Fx::new(&[Channel::BaseColor, Channel::Height]);
     // Height rises to the right and down the image.
