@@ -176,8 +176,7 @@ pub fn enabled(app: &TextureCraftApp, id: &str) -> bool {
         return app.session.project_open && app.ui.mode == Mode::Painting;
     }
     if id.starts_with("ui.manipulator.") {
-        use crate::frame_gizmo::warp_toolbar::{GizmoMode, TransformTarget};
-        return TransformTarget::of(app).is_some_and(|target| id != "ui.manipulator.surface" || target.supports(GizmoMode::PlaceOnSurface));
+        return crate::frame_gizmo::warp_toolbar::WarpTarget::of(app).is_some();
     }
     if id == "ui.soloTextureSet" {
         return app.session.project_open && app.session.doc.project.texture_sets.len() > 1;
@@ -287,11 +286,7 @@ pub fn invoke(app: &mut TextureCraftApp, ctx: &egui::Context, id: &str) {
         "ui.selectAllLayers" => crate::dock::request_select_all(app, ctx),
         // The viewport reads the resolved key for the duration of the hold
         "ui.pickLayer" | "ui.hold.stencil" | "ui.hold.clone" | "ui.hold.ignoreStencil" | "ui.hold.resume" => {}
-        key if key.starts_with("ui.manipulator.") => {
-            if let Some(target) = crate::frame_gizmo::warp_toolbar::TransformTarget::of(app) {
-                target.settings(app).shortcut(key);
-            }
-        }
+        key if key.starts_with("ui.manipulator.") => app.ui.warp_toolbar.shortcut(key),
         "ui.toggleSymmetry" => crate::symmetry::toggle_brush(app),
         "ui.toggleLazy" => {
             let lazy = crate::toolbar::toggled_lazy_distance(app.session.tool.brush.lazy);

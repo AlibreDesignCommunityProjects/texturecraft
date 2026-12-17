@@ -25,9 +25,9 @@ impl FrameGrab {
         match self {
             FrameGrab::Slide | FrameGrab::Axis(_) => mode == GizmoMode::Move,
             FrameGrab::Turn => mode == GizmoMode::Rotate,
-            FrameGrab::Scale | FrameGrab::Side(_) => mode == GizmoMode::Scale,
+            FrameGrab::Side(_) => mode == GizmoMode::Scale,
             FrameGrab::Place => mode == GizmoMode::PlaceOnSurface,
-            FrameGrab::Corner(_) => true,
+            FrameGrab::Scale | FrameGrab::Corner(_) => true,
         }
     }
 

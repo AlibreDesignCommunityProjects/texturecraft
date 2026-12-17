@@ -3371,9 +3371,7 @@ mod tests {
             assert_eq!(session.target, StackTarget::Effect(effect), "the failed selection leaves the previous effect target");
             assert!(crate::frame_gizmo::FrameGizmo::of(harness.state(), harness.state().viewport_rect).is_none(), "a stale effect must not show a decal frame");
 
-            harness.state_mut().ui.projection_toolbar.mode = crate::frame_gizmo::warp_toolbar::GizmoMode::Scale;
             drag_decal_handle(&mut harness, original.corners[1], original.center + (original.corners[1] - original.center) * 1.5);
-            harness.state_mut().ui.projection_toolbar.mode = crate::frame_gizmo::warp_toolbar::GizmoMode::Move;
             drag_decal_handle(&mut harness, original.center, original.center + vec2(40.0, 0.0));
 
             let effect = &harness.state().session.doc.project.effect(effect).unwrap().1.kind;
@@ -3407,7 +3405,6 @@ mod tests {
 
         assert_eq!((inherited.layer, inherited.effect, inherited.decal), (original.layer, original.effect, original.decal));
 
-        harness.state_mut().ui.projection_toolbar.mode = crate::frame_gizmo::warp_toolbar::GizmoMode::Scale;
         drag_decal_handle(&mut harness, inherited.corners[1], inherited.center + (inherited.corners[1] - inherited.center) * 1.5);
 
         let edited = crate::frame_gizmo::FrameGizmo::of(harness.state(), harness.state().viewport_rect).unwrap();
