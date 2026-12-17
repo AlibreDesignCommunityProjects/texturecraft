@@ -12,7 +12,7 @@ use texturecraft_core::{
 use texturecraft_formats::DecodedImage;
 use texturecraft_texel::{TILE, TileImage, from_u16, from_u16_signed, linear_to_srgb, to_u16};
 
-use crate::commands::{CommandSpec, boolp, has_layer, layer_param};
+use crate::commands::{CommandSpec, always, bad, boolp, has_layer, layer_param};
 use crate::flatten_device::DeviceError;
 use crate::flatten_plan::FlattenPlan;
 use crate::session::{Document, StackTarget};
@@ -49,6 +49,16 @@ pub fn specs() -> Vec<CommandSpec> {
             "{layer?, copy?: bool} — a linked instance of the layer on top of every other texture set (`copy`: independent copies)",
             has_layer,
             to_all_sets
+        ),
+        cmd!(
+            "layer.instantiateSets",
+            "Instantiate in selected texture sets",
+            [],
+            None,
+            "{layer?, textureSets: [indices]} — one linked instance on top of each distinct destination, excluding the source set, in one undo step",
+            // An explicit source can be in another set even when the active set has no selection.
+            always,
+            to_selected_sets
         ),
     ]
 }
@@ -200,12 +210,34 @@ fn paste(s: &mut Session, _: &Value) -> Result<Value> {
 fn to_all_sets(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_param(s, "layer.instantiateAll", p)?;
     let (from, _, _) = s.doc.project.locate(id).ok_or_else(|| EngineError::Other("layer not in a stack".into()))?;
+    let targets = (0..s.set_count()).filter(|ts| *ts != from);
+    instantiate_sets(s, id, targets, boolp(p, "copy").unwrap_or(false))
+}
+
+fn to_selected_sets(s: &mut Session, p: &Value) -> Result<Value> {
+    const COMMAND: &str = "layer.instantiateSets";
+    if p.get("layer").is_some_and(|layer| !layer.is_u64()) {
+        return Err(bad(COMMAND, "`layer` must be an unsigned integer ID"));
+    }
+    let id = layer_param(s, COMMAND, p)?;
+    let (from, _, _) = s.doc.project.locate(id).ok_or_else(|| bad(COMMAND, "layer not in a stack"))?;
+    let sets = p["textureSets"].as_array().filter(|sets| !sets.is_empty()).ok_or_else(|| bad(COMMAND, "choose at least one destination texture set"))?;
+    let mut targets = BTreeSet::new();
+    for set in sets {
+        let ts = set.as_u64().and_then(|n| usize::try_from(n).ok()).filter(|n| *n < s.set_count()).ok_or_else(|| bad(COMMAND, "invalid texture set index"))?;
+        if ts == from || !targets.insert(ts) {
+            return Err(bad(COMMAND, "each destination must be distinct and different from the source set"));
+        }
+    }
+    instantiate_sets(s, id, targets, false)
+}
+
+fn instantiate_sets(s: &mut Session, id: LayerId, targets: impl IntoIterator<Item = usize>, copy: bool) -> Result<Value> {
     let src = s.doc.clone();
-    let copy = boolp(p, "copy").unwrap_or(false);
     let label = if copy { "Copy layer to all texture sets" } else { "Instantiate across texture sets" };
     let made = s.edit(label, |s| {
         let mut made = Vec::new();
-        for ts in (0..s.set_count()).filter(|ts| *ts != from) {
+        for ts in targets {
             let new = if copy {
                 copy_tree(&src, id, &mut s.doc, ts, None, false, 0)?
             } else {

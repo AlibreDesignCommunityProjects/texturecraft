@@ -499,6 +499,7 @@ pub fn handle(app: &mut TextureCraftApp, ctx: &egui::Context, method: &str, para
                         ui.windows = std::mem::take(&mut app.ui.windows);
                     } else {
                         ui.windows.mesh_export_options = app.ui.windows.mesh_export_options;
+                        ui.windows.instance_targets = app.ui.windows.instance_targets.take();
                         if ui.windows.settings {
                             ui.windows.settings_draft = app.ui.windows.settings_draft.take();
                         }

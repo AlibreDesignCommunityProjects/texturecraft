@@ -439,6 +439,194 @@ fn right_click(h: &mut Harness<'_, TextureCraftApp>, at: egui::Pos2) {
 }
 
 #[test]
+fn instance_targets_mark_the_source_and_warn_about_missing_channels() {
+    let (mut h, layer) = harness();
+    let from = h.state().session.ts();
+    let to = 1 - from;
+    let sets = &mut h.state_mut().session.doc.project.texture_sets;
+    sets[from].name = "Original".into();
+    sets[to].name = "Destination".into();
+    sets[to].channels.retain(|(ch, _)| *ch != Channel::Metallic);
+    h.run_steps(SETTLE_FRAMES);
+    let history = h.state().session.history_labels();
+    let at = h.get_by_label("Masked fill").rect().center();
+    right_click(&mut h, at);
+    h.get_by_label("Instantiate across texture sets").click();
+    h.run_steps(SETTLE_FRAMES);
+    let original = format!("{}. Original (source)", from + 1);
+    let destination = format!("{}. Destination", to + 1);
+    assert!(h.get_by_role_and_label(egui::Role::CheckBox, &original).accesskit_node().is_disabled());
+    h.get_by_label("Missing Metallic");
+    assert!(!h.get_by_label("Create instances").accesskit_node().is_disabled());
+    h.get_by_label("Select none").click();
+    h.run_steps(3);
+    assert!(h.get_by_label("Create instances").accesskit_node().is_disabled());
+    let ctx = h.ctx.clone();
+    let reply = texturecraft_ui_egui::control::handle(h.state_mut(), &ctx, "ui.menu.invoke", &json!({"id": "layer.instantiateAll"}));
+    assert_eq!(reply["ok"], true);
+    h.run_steps(3);
+    assert!(h.get_by_label("Create instances").accesskit_node().is_disabled(), "reopening the menu keeps an empty choice");
+    h.get_by_label("Select all").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(egui::Role::CheckBox, &destination).click();
+    h.run_steps(3);
+    assert!(h.get_by_label("Create instances").accesskit_node().is_disabled());
+    h.get_by_role_and_label(egui::Role::CheckBox, &destination).click();
+    h.run_steps(3);
+    assert_eq!(h.state().session.history_labels(), history);
+    h.get_by_label("Create instances").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(SETTLE_FRAMES);
+    let s = &h.state().session;
+    let created = *s.doc.project.texture_sets[to].stack.last().unwrap();
+    assert_eq!(s.doc.project.layer(created).unwrap().instance_source(), Some(layer));
+    assert_eq!(s.history_labels().len(), history.len() + 1);
+}
+
+#[test]
+fn instance_targets_distinguish_sets_with_duplicate_names() {
+    let mut mesh = texturecraft_engine::geom::primitives::material_ball();
+    mesh.materials.push("Extra".into());
+    let mut s = texturecraft_engine::Session::new_project("t", mesh, "builtin:material_ball", None, 256).unwrap();
+    let other = id(execute(&mut s, "layer.add.fill", &json!({})).unwrap(), "layer");
+    let src = LayerId(id(execute(&mut s, "layer.add.fill", &json!({})).unwrap(), "layer"));
+    for ts in [1, 2] {
+        execute(&mut s, "textureSet.rename", &json!({"ts": ts, "name": "Trim"})).unwrap();
+    }
+    let untouched = s.doc.project.texture_sets[1].stack.clone();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1600.0, 1200.0))
+        .with_context_setup(texturecraft_ui_egui::framework::install_headless)
+        .build_eframe(|cc| TextureCraftApp::new(cc, s));
+    h.run_steps(SETTLE_FRAMES);
+    let ctx = h.ctx.clone();
+    texturecraft_ui_egui::menus::invoke(h.state_mut(), &ctx, "layer.instantiateAll");
+    h.run_steps(SETTLE_FRAMES);
+    h.get_by_role_and_label(egui::Role::CheckBox, "2. Trim").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(egui::Role::CheckBox, "3. Trim");
+    // A caller can select another layer and invoke the menu before the user confirms.
+    execute(&mut h.state_mut().session, "layer.select", &json!({"layer": other})).unwrap();
+    texturecraft_ui_egui::menus::invoke(h.state_mut(), &ctx, "layer.instantiateAll");
+    h.run_steps(3);
+    h.get_by_label("Create instances").click();
+    h.run_steps(SETTLE_FRAMES);
+    let project = &h.state().session.doc.project;
+    assert_eq!(project.texture_sets[1].stack, untouched);
+    let created = *project.texture_sets[2].stack.last().unwrap();
+    assert_eq!(project.layer(created).unwrap().instance_source(), Some(src));
+}
+
+#[test]
+fn instance_targets_reopen_after_a_set_rename_in_the_same_control_batch() {
+    let (mut h, source) = harness();
+    h.state_mut().ui.prefs.language = "en".into();
+    let ctx = h.ctx.clone();
+    let to = 1 - h.state().session.ts();
+    let menu = json!({"id": "layer.instantiateAll"});
+    let control = texturecraft_ui_egui::control::handle;
+    assert_eq!(control(h.state_mut(), &ctx, "ui.menu.invoke", &menu)["ok"], true);
+    h.run_steps(SETTLE_FRAMES);
+    h.get_by_label("Select none").click();
+    h.run_steps(3);
+
+    // Both requests arrive before the next frame.
+    let rename = json!({"id":"textureSet.rename", "params":{"ts":to, "name":"New trim"}});
+    assert_eq!(control(h.state_mut(), &ctx, "command.run", &rename)["ok"], true);
+    assert_eq!(control(h.state_mut(), &ctx, "ui.menu.invoke", &menu)["ok"], true);
+    h.run_steps(SETTLE_FRAMES);
+    h.get_by_role_and_label(egui::Role::CheckBox, &format!("{}. New trim", to + 1));
+    h.get_by_label("Create instances").click();
+    h.run_steps(SETTLE_FRAMES);
+    let project = &h.state().session.doc.project;
+    let created = *project.texture_sets[to].stack.last().unwrap();
+    assert_eq!(project.layer(created).unwrap().instance_source(), Some(source));
+}
+
+#[test]
+fn instance_targets_cancel_when_flatten_rebinds_the_same_row() {
+    let (mut h, _) = harness();
+    h.state_mut().ui.prefs.language = "en".into();
+    let ctx = h.ctx.clone();
+    let s = &mut h.state_mut().session;
+    let source = id(execute(s, "layer.add.fill", &json!({})).unwrap(), "layer");
+    let row = LayerId(id(execute(s, "layer.instance", &json!({"layer":source})).unwrap(), "layer"));
+    let to = 1 - s.ts();
+    let before = s.doc.project.texture_sets[to].stack.clone();
+    texturecraft_ui_egui::menus::invoke(h.state_mut(), &ctx, "layer.instantiateAll");
+    h.run_steps(SETTLE_FRAMES);
+    h.get_by_label("Create instances");
+
+    let flatten = json!({"id":"layer.flatten", "params":{"layer":row.0}});
+    let reply = texturecraft_ui_egui::control::handle(h.state_mut(), &ctx, "command.run", &flatten);
+    assert_eq!(reply["ok"], true, "{reply}");
+    h.run_steps(SETTLE_FRAMES);
+    let project = &h.state().session.doc.project;
+    assert_eq!(project.content_layer(row).unwrap().id, row);
+    assert!(h.query_by_label("Create instances").is_none());
+    let notice = h.get_by_label_contains("Choose the destinations again");
+    assert_eq!(notice.accesskit_node().live(), egui::accesskit::Live::Polite);
+    assert_eq!(project.texture_sets[to].stack, before);
+}
+
+#[test]
+fn instance_targets_keep_the_source_when_the_active_set_has_no_selection() {
+    let (mut h, source) = harness();
+    h.state_mut().ui.prefs.language = "en".into();
+    let ctx = h.ctx.clone();
+    let from = h.state().session.ts();
+    let to = 1 - from;
+    let s = &mut h.state_mut().session;
+    execute(s, "textureSet.select", &json!({"ts":to})).unwrap();
+    let selected = s.selected_layer().unwrap();
+    execute(s, "layer.select", &json!({"layer":selected.0, "toggle":true})).unwrap();
+    execute(s, "textureSet.select", &json!({"ts":from})).unwrap();
+    texturecraft_ui_egui::menus::invoke(h.state_mut(), &ctx, "layer.instantiateAll");
+    h.run_steps(SETTLE_FRAMES);
+
+    let switch = json!({"id":"textureSet.select", "params":{"ts":to}});
+    let reply = texturecraft_ui_egui::control::handle(h.state_mut(), &ctx, "command.run", &switch);
+    assert_eq!(reply["ok"], true, "{reply}");
+    h.run_steps(3);
+    let s = &mut h.state_mut().session;
+    assert_eq!(s.selected_layer(), None);
+    assert!(execute(s, "layer.instantiateSets", &json!({"textureSets":[to]})).is_err());
+    let history = s.history_labels();
+    h.get_by_label("Create instances").click();
+    h.run_steps(SETTLE_FRAMES);
+    let s = &h.state().session;
+    assert_eq!(s.ts(), to);
+    let created = *s.doc.project.texture_sets[to].stack.last().unwrap();
+    assert_eq!(s.doc.project.layer(created).unwrap().instance_source(), Some(source));
+    assert_eq!(s.history_labels().len(), history.len() + 1);
+}
+
+#[test]
+fn instance_targets_escape_and_mesh_changes_cancel_without_editing() {
+    let (mut h, _) = harness();
+    let history = h.state().session.history_labels();
+    h.state_mut().ui.keymap.insert("layer.instantiateAll".into(), "F7".into());
+    h.run_steps(2);
+    for change_mesh in [false, true] {
+        h.key_press(egui::Key::F7);
+        h.run_steps(SETTLE_FRAMES);
+        assert!(!h.get_by_label("Create instances").accesskit_node().is_disabled(), "a fresh dialog starts with destinations selected");
+        if change_mesh {
+            h.state_mut().session.mesh_id += 1;
+        } else {
+            h.get_by_label("Select none").click();
+            h.run_steps(3);
+            assert!(h.get_by_label("Create instances").accesskit_node().is_disabled());
+            h.key_press(egui::Key::Escape);
+        }
+        h.run_steps(SETTLE_FRAMES);
+        assert!(h.query_by_label("Create instances").is_none());
+        assert_eq!(h.state().session.history_labels(), history);
+    }
+}
+
+#[test]
 fn thumbnail_menus_apply_actions_to_the_clicked_layer_and_stack() {
     let (mut h, clicked) = harness();
     let selected = {

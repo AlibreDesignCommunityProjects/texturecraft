@@ -1469,8 +1469,18 @@ fn layer_context_menu(app: &mut TextureCraftApp, ui: &mut Ui, layer: &Layer, con
     run(app, ui, tr("Paste layer as instance"), "layer.pasteInstance", json!({}), paste_instance);
     run(app, ui, tr("Duplicate layer(s)"), "layer.duplicate", json!({"layer": layer_id}), true);
     let many_sets = app.session.set_count() > 1;
-    run(app, ui, tr("Instantiate across texture sets"), "layer.instantiateAll", json!({"layer": layer_id}), many_sets);
-    run(app, ui, tr("Copy to all texture sets"), "layer.instantiateAll", json!({"layer": layer_id, "copy": true}), many_sets);
+    let mut instantiate = egui::Button::new(tr("Instantiate across texture sets"));
+    if let Some(shortcut) = app.bindings.hint("layer.instantiateAll") {
+        instantiate = instantiate.shortcut_text(shortcut.as_ref());
+    }
+    if ui.add_enabled(many_sets, instantiate).clicked() {
+        crate::instance_targets::open(app, layer.id);
+        ui.close();
+    }
+    if ui.add_enabled(many_sets, egui::Button::new(tr("Copy to all texture sets"))).clicked() {
+        app.run("layer.instantiateAll", json!({"layer": layer_id, "copy": true}));
+        ui.close();
+    }
     run(app, ui, tr("Remove layer(s)"), "layer.remove", json!({"layer": layer_id}), true);
     run(app, ui, tr("Group layer(s)"), "layer.group", json!({"layer": layer_id}), true);
     blending_options_menu(app, ui, layer);
