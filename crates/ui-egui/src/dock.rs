@@ -71,20 +71,7 @@ pub(crate) fn layers(app: &mut TextureCraftApp, ui: &mut Ui) {
         app.layer_panel.expanded_effects = None;
     }
 
-    // Apply each step directly so scrolling stops when the pointer leaves the edge
-    const LAYERS_SCROLL: &str = "layers_scroll";
-    let dragging = layer_drop_drag(ui);
-    let mut scroll = egui::ScrollArea::vertical().id_salt(LAYERS_SCROLL).auto_shrink([false, false]).animated(!dragging);
-
-    // An explicit offset cancels an earlier selection reveal before egui advances it
-    if dragging {
-        let id = ui.make_persistent_id(egui::IdSalt::new(LAYERS_SCROLL));
-        if let Some(state) = egui::scroll_area::State::load(ui.ctx(), id) {
-            scroll = scroll.vertical_scroll_offset(state.clamped_offset().y);
-        }
-    }
-
-    scroll.show_viewport(ui, |ui, viewport| {
+    egui::ScrollArea::vertical().id_salt("layers_scroll").auto_shrink([false, false]).show(ui, |ui| {
         let mut count = 0;
         for id in stack {
             layer_tree(app, ui, id, 0, &mut count);
@@ -116,55 +103,11 @@ pub(crate) fn layers(app: &mut TextureCraftApp, ui: &mut Ui) {
             ui.painter().line_segment([rect.left_top(), rect.right_top()], Stroke::new(DROP_STROKE, tokens.accent));
             crate::shelf_drag_ghost::accept(ui.ctx());
         }
-        if dragging {
-            scroll_layer_drag(ui, viewport);
-        }
     });
     if ui.ui_contains_pointer() {
         let pass = ui.ctx().cumulative_pass_nr_for(egui::ViewportId::ROOT);
         app.layer_panel.hovered_pass = Some(pass);
         select_all_layers(app, pass);
-    }
-}
-
-/// Only payloads the Layers panel can accept should move the list
-fn layer_drop_drag(ui: &Ui) -> bool {
-    if !ui.is_enabled() || !ui.input(|input| input.pointer.primary_down()) {
-        return false;
-    }
-    let ctx = ui.ctx();
-    egui::DragAndDrop::has_payload_of_type::<u64>(ctx)
-        || egui::DragAndDrop::has_payload_of_type::<EffectDrag>(ctx)
-        || egui::DragAndDrop::payload::<ShelfDrag>(ctx).is_some_and(|drag| !matches!(drag.asset, Asset::Alpha(_) | Asset::Texture(_)))
-}
-
-/// Move rows under a held drop, leaving the toolbar and the neighbouring panels alone
-fn scroll_layer_drag(ui: &Ui, viewport: Rect) {
-    const EDGE_POINTS: f32 = 36.0;
-    const POINTS_PER_SECOND: f32 = 640.0;
-    // Limit a late frame to less than half a layer row
-    const MAX_STEP_POINTS: f32 = 14.0;
-
-    let (pointer, dt) = ui.input(|input| (input.pointer.hover_pos(), input.stable_dt));
-    let Some(pointer) = pointer else { return };
-    let clip = ui.clip_rect();
-    if !ui.rect_contains_pointer(clip) {
-        return;
-    }
-
-    // Keep a quiet middle even in a short panel. Speed rises toward either edge
-    let edge = EDGE_POINTS.min(clip.height() / 3.0);
-    if edge <= 0.0 {
-        return;
-    }
-    let from_top = pointer.y - clip.top();
-    let from_bottom = clip.bottom() - pointer.y;
-    let speed = (1.0 - from_bottom / edge).max(0.0) - (1.0 - from_top / edge).max(0.0);
-    let offset = viewport.top();
-    let end = (ui.min_rect().height() - viewport.height()).max(0.0);
-    let next = (offset + speed * (POINTS_PER_SECOND * dt).min(MAX_STEP_POINTS)).clamp(0.0, end);
-    if next != offset {
-        ui.scroll_with_delta(vec2(0.0, offset - next));
     }
 }
 
