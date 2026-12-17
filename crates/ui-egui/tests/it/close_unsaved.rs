@@ -299,8 +299,9 @@ fn quitting_with_an_automatic_rebake_result_waiting_does_not_ask_to_save_it() {
     make_it_a_rebake(&mut h);
     h.step();
     let running = h.state().bake.as_ref().and_then(|job| job.current.as_ref()).expect("the bake worker started");
-    let result = running.maps.recv_timeout(std::time::Duration::from_secs(10)).expect("the worker produced a map");
-    drop(running.receiver.recv_timeout(std::time::Duration::from_secs(10)).expect("the worker completed").unwrap());
+    // Block on the worker's own channels: other tests' bakes share its thread pool, so a busy runner can hold it for a long time
+    let result = running.maps.recv().expect("the worker produced a map");
+    drop(running.receiver.recv().expect("the worker completed").unwrap());
     let map_buffer = std::sync::Arc::downgrade(&result.data);
     let running = h.state_mut().bake.as_mut().and_then(|job| job.current.as_mut()).unwrap();
     running.finished.resolution = result.resolution;
