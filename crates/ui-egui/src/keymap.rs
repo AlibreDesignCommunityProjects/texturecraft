@@ -474,8 +474,9 @@ impl Bindings {
         refresh_captured(&self.stored, self.map.platform(), || captured_alternates(&self.map));
     }
 
-    /// Commands in press order, with the original canvas for mouse shortcuts
-    pub(crate) fn dispatch(&mut self, input: &mut egui::InputState) -> Vec<(String, Option<Id>)> {
+    /// The ids of the commands this frame's key presses run, in press order. The presses are
+    /// removed from the input.
+    pub(crate) fn dispatch(&mut self, input: &mut egui::InputState) -> Vec<String> {
         let commands = self.dispatcher.dispatch_filtered(input, &self.map, &self.routing.commands, |_| true);
         self.routing.commands.clear();
         commands
@@ -1245,7 +1246,7 @@ mod tests {
         let mut input = egui::InputState::default();
         input.modifiers = modifiers;
         input.events = events;
-        bindings.dispatch(&mut input).into_iter().map(|(id, _)| id).collect()
+        bindings.dispatch(&mut input)
     }
 
     #[test]

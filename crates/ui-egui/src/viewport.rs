@@ -88,8 +88,10 @@ fn view_widget(ui: &Ui, rect: Rect, id: egui::Id, sense: Sense) -> egui::Respons
     response
 }
 
-pub(crate) fn bake_painting(app: &TextureCraftApp) -> bool {
-    app.ui.mode == crate::state::Mode::Baking
+/// The viewport dock tab: the paint bar, then the 3D and 2D views in the chosen layout with the mode's overlays
+pub fn central(app: &mut TextureCraftApp, ui: &mut Ui) {
+    let mode = app.ui.mode;
+    let bake_painting = mode == crate::state::Mode::Baking
         && app.ui.bake_paint_brush.on
         && !app.session.doc.bake_meshes.high.is_empty()
         && app.session.doc.project.texture_sets.get(app.session.ts()).is_some_and(|texture_set| {
@@ -100,13 +102,7 @@ pub(crate) fn bake_painting(app: &TextureCraftApp) -> bool {
                     !settings.high_poly.use_low_as_high && settings.cage.kind == texturecraft_engine::core::CageType::DistanceBased
                 }
             }
-        })
-}
-
-/// The viewport dock tab: the paint bar, then the 3D and 2D views in the chosen layout with the mode's overlays
-pub fn central(app: &mut TextureCraftApp, ui: &mut Ui) {
-    let mode = app.ui.mode;
-    let bake_painting = bake_painting(app);
+        });
     app.ui.bake_paint_brush.on = bake_painting;
 
     app.shader_compile = crate::shader_compile_notice::current(app);
