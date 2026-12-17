@@ -77,7 +77,6 @@ mod mask_export;
 mod mask_fill_rows;
 mod mask_paint_grayscale;
 mod mask_value_swap;
-mod material_blend;
 mod modal_dialogs;
 mod named_layouts;
 mod nav_buttons;
