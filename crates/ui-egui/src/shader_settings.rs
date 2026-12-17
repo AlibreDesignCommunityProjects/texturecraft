@@ -3,6 +3,7 @@
 use egui::{RichText, Ui, vec2};
 use egui_phosphor::regular as ic;
 use texturecraft_engine::core::project::{DisplaySettings, MAX_INDEX_OF_REFRACTION, MIN_INDEX_OF_REFRACTION};
+use texturecraft_engine::shader_settings::ShaderSettings;
 
 use crate::TextureCraftApp;
 use crate::i18n::tr;
@@ -67,31 +68,35 @@ const RESET_QUERY_SIZE: f32 = 22.0;
 
 /// The Shader Settings panel body (a dock tab or rail popup)
 pub(crate) fn body(app: &mut TextureCraftApp, ui: &mut Ui) {
-    header(ui);
+    header(app, ui);
 
-    let mut display = app.session.doc.project.display.clone();
-    let mut ior_specular = display.ior_specular;
+    let before = ShaderSettings::from(&app.session.doc.project.display);
+    let mut display = before;
     section_page::show(ui, "shader_settings", &SECTIONS, |ui, index| match index {
-        0 => shader_parameters(ui, &mut display, &mut ior_specular),
+        0 => shader_parameters(ui, &mut display),
         _ => displacement(ui, &mut display),
     });
 
-    if display != app.session.doc.project.display {
-        app.session.doc.project.display = display;
-        app.session.mark_modified();
-    }
-
-    if ior_specular != app.session.doc.project.display.ior_specular {
-        app.run("display.set", serde_json::json!({"iorSpecular": ior_specular}));
+    if let Some(merge) = crate::widgets::press_edit(ui, ui.make_persistent_id("shader_edit"), display != before) {
+        let mut params = serde_json::json!(display);
+        let previous = serde_json::json!(before);
+        if let Some(fields) = params.as_object_mut() {
+            fields.retain(|name, value| previous[name] != *value);
+        }
+        params["merge"] = merge.into();
+        app.run("display.set", params);
     }
 }
 
 /// Undo and Redo of the shader's settings, the shader button and the instance name
-fn header(ui: &mut Ui) {
+fn header(app: &mut TextureCraftApp, ui: &mut Ui) {
     ui.columns(2, |columns| {
-        let width = columns[0].available_width();
-        unavailable::greyed(&mut columns[0], |ui| ui.add_sized([width, ui.spacing().interact_size.y], egui::Button::new(tr("Undo"))));
-        unavailable::greyed(&mut columns[1], |ui| ui.add_sized([width, ui.spacing().interact_size.y], egui::Button::new(tr("Redo"))));
+        for (ui, (command, label)) in columns.iter_mut().zip([("shader.undo", tr("Undo")), ("shader.redo", tr("Redo"))]) {
+            let button = egui::Button::new(label).min_size(vec2(ui.available_width(), ui.spacing().interact_size.y));
+            if ui.add_enabled(crate::menus::enabled(app, command), button).clicked() {
+                app.run(command, serde_json::json!({}));
+            }
+        }
     });
 
     let shader = ui.add_sized([ui.available_width(), ui.spacing().interact_size.y], egui::Button::new(CURRENT_SHADER));
@@ -143,7 +148,7 @@ pub fn matches_query(name: &str, query: &str) -> bool {
 }
 
 /// Base Surface, Specular, Transmission and Subsurface
-fn shader_parameters(ui: &mut Ui, display: &mut DisplaySettings, ior_specular: &mut bool) {
+fn shader_parameters(ui: &mut Ui, display: &mut ShaderSettings) {
     let tokens = Tokens::get(ui.ctx());
     section(ui, "shader_base_surface", tr("Base Surface"), true, |ui| {
         shader_model(ui, display);
@@ -161,7 +166,7 @@ fn shader_parameters(ui: &mut Ui, display: &mut DisplaySettings, ior_specular: &
             widgets.hovered.bg_stroke.color = tokens.text;
             widgets.active.bg_stroke.color = tokens.text_strong;
 
-            ui.checkbox(ior_specular, tr("Use IOR for specular reflection"))
+            ui.checkbox(&mut display.ior_specular, tr("Use IOR for specular reflection"))
                 .on_hover_text(tr(
                     "Uses the index of refraction for dielectric reflectance at normal incidence. Specular level adjusts the surface reflection.",
                 ))
@@ -191,7 +196,7 @@ fn shader_parameters(ui: &mut Ui, display: &mut DisplaySettings, ior_specular: &
 }
 
 /// TextureCraft's two material models, with what each reads and how it lights
-fn shader_model(ui: &mut Ui, display: &mut DisplaySettings) {
+fn shader_model(ui: &mut Ui, display: &mut ShaderSettings) {
     let model_name = |spec_gloss: bool| if spec_gloss { tr("TextureCraft PBR - Specular Glossiness") } else { tr("TextureCraft PBR - Metallic Roughness") };
     let channels = if display.spec_gloss {
         tr("Base color is the diffuse color, Specular the F0 color and Glossiness 1 - roughness (add these channels in the texture set settings).")
@@ -218,7 +223,7 @@ fn shader_model(ui: &mut Ui, display: &mut DisplaySettings) {
 }
 
 /// The displacement switch, parallax, the displacement source and the tessellation, with Restore defaults
-fn displacement(ui: &mut Ui, display: &mut DisplaySettings) {
+fn displacement(ui: &mut Ui, display: &mut ShaderSettings) {
     ui.checkbox(&mut display.displacement, tr("Enable")).on_hover_text(tr(
         "Moves the surface by the height channel on a finer copy of the mesh, at the height to normal strength (viewport only: painting follows the base surface)",
     ));

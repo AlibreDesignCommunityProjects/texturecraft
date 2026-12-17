@@ -383,6 +383,45 @@ fn keyboard_toggles_ior_reflectance_only_in_metallic_roughness() {
 }
 
 #[test]
+fn shader_buttons_undo_and_redo_a_whole_slider_drag() {
+    let mut harness = app();
+    // A project template can supply a finite scatter color beyond the slider range
+    let scatter = [2.0, 0.5, 0.5];
+    harness.state_mut().session.doc.project.display.scatter_color = scatter;
+    click_rail(&mut harness, "Shader Settings");
+    harness.get_by_label("Index of refraction").scroll_to_me();
+    harness.run_steps(SETTLE_FRAMES);
+    let original = harness.state().session.doc.project.display.ior;
+    let label = harness.get_by_label("Index of refraction").rect();
+    let track = |offset| egui::pos2(label.left() + offset, label.bottom() + 10.0);
+
+    harness.drag_at(track(6.0));
+    harness.run_steps(2);
+    for offset in [40.0, 90.0, 150.0] {
+        harness.hover_at(track(offset));
+        harness.run_steps(2);
+    }
+    harness.drop_at(track(150.0));
+    harness.run_steps(SETTLE_FRAMES);
+    let dragged = harness.state().session.doc.project.display.ior;
+    assert_ne!(dragged, original, "drag under {label:?}");
+    assert_eq!(harness.state().session.doc.project.display.scatter_color, scatter, "an IOR edit preserves the template's scatter color");
+
+    let undo = harness.get_by_role_and_label(Role::Button, "Undo");
+    assert!(!undo.accesskit_node().is_disabled());
+    undo.focus();
+    harness.run_steps(SETTLE_FRAMES);
+    harness.key_press(egui::Key::Space);
+    harness.run_steps(SETTLE_FRAMES);
+
+    assert_eq!(harness.state().session.doc.project.display.ior, original);
+    assert!(harness.get_by_role_and_label(Role::Button, "Undo").accesskit_node().is_disabled());
+    harness.get_by_role_and_label(Role::Button, "Redo").click();
+    harness.run_steps(SETTLE_FRAMES);
+    assert_eq!(harness.state().session.doc.project.display.ior, dragged);
+}
+
+#[test]
 fn a_shader_edit_marks_the_project_modified() {
     let mut harness = app();
     harness.state_mut().session.modified = false;
