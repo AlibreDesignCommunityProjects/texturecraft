@@ -146,8 +146,6 @@ pub(crate) struct RawMesh {
     // Nested maps allow borrowed lookups without allocating keys for every polygon
     group_index: HashMap<String, HashMap<String, usize>>,
     pub warnings: Vec<String>,
-    // Initial warnings from composing a USD scene, before polygon and UV diagnostics
-    scene_warning_count: usize,
     pub cameras: Vec<RawCamera>,
     /// Materials whose base color is not plain white (glTF).
     pub base_colors: Vec<RawBaseColor>,
@@ -306,27 +304,6 @@ pub fn import_mesh_bytes(file_name: &str, bytes: &[u8]) -> Result<ImportedMesh> 
 /// Import mesh bytes, optionally rebuilding the UV layout even when the mesh already has UVs.
 pub fn import_mesh_bytes_with_uvs(file_name: &str, bytes: &[u8], rebuild_uvs: bool) -> Result<ImportedMesh> {
     finish(read(file_name, bytes)?, rebuild_uvs)
-}
-
-/// Keep USD scene warnings separate from ordinary UV diagnostics for the post-load notice
-fn read_scene(file_name: &str, bytes: &[u8]) -> Result<(RawMesh, Vec<String>)> {
-    let mut raw = read(file_name, bytes)?;
-    let warnings = raw.warnings.drain(..raw.scene_warning_count).collect();
-    raw.scene_warning_count = 0;
-    Ok((raw, warnings))
-}
-
-/// Like [`import_mesh_bytes_with_uvs`], returning USD scene warnings separately from the report
-pub fn import_mesh_with_scene_warnings(file_name: &str, bytes: &[u8], rebuild_uvs: bool) -> Result<(ImportedMesh, Vec<String>)> {
-    let (raw, warnings) = read_scene(file_name, bytes)?;
-    Ok((finish(raw, rebuild_uvs)?, warnings))
-}
-
-/// Read geometry and USD scene warnings without building the UV coverage report
-pub fn import_geometry_with_scene_warnings(file_name: &str, bytes: &[u8], uv_source: MeshUvSource<'_>) -> Result<(Mesh, Vec<String>)> {
-    let (raw, warnings) = read_scene(file_name, bytes)?;
-    let (mesh, _, _) = complete_mesh(raw, uv_source)?;
-    Ok((mesh, warnings))
 }
 
 /// Import mesh bytes with a saved UV layout ([`corner_uvs`] of the mesh as first imported)

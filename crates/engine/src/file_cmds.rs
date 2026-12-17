@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use texturecraft_core::{NormalFormat, PROJECT_EXT};
 use texturecraft_core::{Project, TextureSet};
 use texturecraft_formats::PlannedFile;
-use texturecraft_formats::mesh_import::{MeshUvSource, import_geometry_with_scene_warnings, import_mesh_with_scene_warnings};
+use texturecraft_formats::mesh_import::{MeshUvSource, import_mesh_geometry};
 use texturecraft_formats::{ExportInput, ExportOptions, ExportedFile, FileFormat, MapOverride, MapPreview, Padding, ProjectFile};
 use texturecraft_geom::glam::Vec2;
 use texturecraft_geom::{Mesh, UvGBuffer, primitives};
@@ -155,11 +155,11 @@ fn leaf_of(name: &str) -> String {
 /// Read the project's stored mesh `bytes` (extension `ext`) under the name it was imported
 /// with, so its unnamed parts keep their names (and the geometry masks that use them). A saved
 /// UV layout replaces the file's UVs and the automatic unwrap.
-fn read_stored_mesh(project: &Project, ext: &str, bytes: &[u8], saved_layout: Option<&[Vec2]>) -> Result<(Mesh, Vec<String>)> {
+fn read_stored_mesh(project: &Project, ext: &str, bytes: &[u8], saved_layout: Option<&[Vec2]>) -> Result<Mesh> {
     let stem = std::path::Path::new(&project.mesh_file).file_stem().and_then(|stem| stem.to_str()).filter(|stem| !stem.is_empty()).unwrap_or("mesh");
     let file_name = format!("{stem}.{ext}");
 
-    import_geometry_with_scene_warnings(&file_name, bytes, saved_layout.map_or(MeshUvSource::FromFile, MeshUvSource::Saved)).map_err(fe)
+    import_mesh_geometry(&file_name, bytes, saved_layout.map_or(MeshUvSource::FromFile, MeshUvSource::Saved)).map_err(fe)
 }
 
 impl Session {
@@ -266,7 +266,7 @@ impl Session {
     }
 
     fn from_mesh_source(file_name: &str, bytes: Cow<'_, [u8]>, resolution: u32, name: &str, uv_tiles: Option<bool>, rebuild_uvs: bool) -> Result<Session> {
-        let (imported, scene_warnings) = import_mesh_with_scene_warnings(file_name, &bytes, rebuild_uvs).map_err(fe)?;
+        let imported = texturecraft_formats::mesh_import::import_mesh_bytes_with_uvs(file_name, &bytes, rebuild_uvs).map_err(fe)?;
         let extension = ext_of(file_name);
         let mut session = Session::new_project_tiled(name, imported.mesh, &format!("mesh.{extension}"), None, resolution, uv_tiles)?;
 
@@ -278,7 +278,6 @@ impl Session {
         session.doc.project.mesh_rebuild_uvs = rebuild_uvs;
         session.doc.project.cameras = imported.cameras;
 
-        session.log.warnings(crate::log::USD_SOURCE, scene_warnings);
         session.log.warnings("Importer", imported.report.warnings);
         session.log.info(
             "Importer",
@@ -309,8 +308,8 @@ impl Session {
         let start = Instant::now();
         project_file.validate_mesh_uvs().map_err(fe)?;
 
-        let (mesh, scene_warnings) = match (&project_file.mesh, project_file.project.mesh.strip_prefix("builtin:")) {
-            (_, Some(id)) => (primitives::builtin(id).ok_or_else(|| EngineError::Other(format!("unknown built-in mesh `{id}`")))?, Vec::new()),
+        let mesh = match (&project_file.mesh, project_file.project.mesh.strip_prefix("builtin:")) {
+            (_, Some(id)) => primitives::builtin(id).ok_or_else(|| EngineError::Other(format!("unknown built-in mesh `{id}`")))?,
             (Some((ext, bytes)), None) => read_stored_mesh(&project_file.project, ext, bytes, project_file.mesh_uvs.as_deref())?,
             (None, None) => return Err(EngineError::Other("the project has no mesh".into())),
         };
@@ -352,7 +351,6 @@ impl Session {
             cache_time.elapsed().as_millis(),
             session.caches.len()
         ));
-        session.log.warnings(crate::log::USD_SOURCE, scene_warnings);
         session.log.warnings("Project", project_file.warnings);
         if ignored_replays {
             session.log.warn("Project", "Some saved stroke operations could not be restored. The affected paint is available as raster pixels.");
@@ -913,9 +911,9 @@ impl Session {
     }
 
     fn replace_mesh(&mut self, file: Option<texturecraft_formats::MeshFile>, preserve_strokes: bool, rebuild_uvs: bool) -> Result<Value> {
-        let ((mesh, scene_warnings), replacement_source, warnings, mesh_file) = match file {
+        let (mesh, replacement_source, warnings, mesh_file) = match file {
             Some(file) => {
-                let mesh = import_geometry_with_scene_warnings(&file.name, &file.bytes, MeshUvSource::from_rebuild_setting(rebuild_uvs)).map_err(fe)?;
+                let mesh = import_mesh_geometry(&file.name, &file.bytes, MeshUvSource::from_rebuild_setting(rebuild_uvs)).map_err(fe)?;
                 (mesh, Some((ext_of(&file.name), file.bytes)), file.warnings, leaf_of(&file.name))
             }
             None => match &self.mesh_source {
@@ -938,7 +936,6 @@ impl Session {
         }
 
         let mut next = Session::new_for_project(doc, mesh, replacement_source, self.project_id)?;
-        next.log.warnings(crate::log::USD_SOURCE, scene_warnings);
         next.log.warnings("Importer", warnings);
         next.path = self.path.clone();
         next.sync_images();
