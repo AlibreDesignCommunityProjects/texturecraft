@@ -410,6 +410,35 @@ fn a_drop_waiting_for_discard_confirmation_keeps_its_image_with_the_open_request
 }
 
 #[test]
+fn a_project_dropped_with_an_image_waits_for_the_running_bake_decision() {
+    let dir = TempDir::new("drop-project-during-bake");
+    let image = png(&dir, "after-bake.png");
+    let path = dir.join("Next.tcraft");
+    let project = Session::new_project("Next", texturecraft_engine::geom::primitives::cube(1.0), "builtin:cube", None, 128).unwrap();
+    std::fs::write(&path, project.to_project_bytes().unwrap()).unwrap();
+    let mut h = app();
+    h.state_mut().session.modified = false;
+    let original = h.state().session.project_id;
+    super::close_unsaved::start_a_long_bake(&mut h);
+
+    h.input_mut().dropped_files = [path, image].map(dropped_path::handle).into();
+    h.run_steps(3);
+
+    assert!(!h.state().loading(), "the dropped project must wait for the bake decision");
+    assert_eq!(h.state().session.project_id, original);
+    assert!(h.state().bake.is_some());
+    assert!(h.get_by_label("Keep Baking").is_focused());
+
+    h.get_by_label("Stop Bake and Open").click();
+    h.step();
+    super::project_loading::settle(&mut h);
+
+    assert_eq!(h.state().session.doc.project.name, "Next");
+    assert!(h.state().bake.is_none());
+    assert!(h.query_by_label("after-bake.png").is_some(), "the rest of the drop waits for the new project");
+}
+
+#[test]
 fn dropped_images_belong_to_the_project_open_at_their_position_in_the_drop() {
     let dir = TempDir::new("import-resources-drop-project-switch");
     let first = png(&dir, "previous.png");

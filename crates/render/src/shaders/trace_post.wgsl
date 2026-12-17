@@ -5,10 +5,10 @@ struct Post {
     size: vec4<u32>,    // width, height, samples, à-trous step
     display: vec4<f32>, // exposure multiplier, ACES (1) or linear (0), environment opacity, denoise (1)
     back_top: vec4<f32>, // rgb background color at the top (linear), a bloom threshold
-    back_bottom: vec4<f32>, // rgb background color at the bottom (linear), a -
+    back_bottom: vec4<f32>, // rgb background color at the bottom (linear), a unused
     effects: vec4<f32>, // glow gain, vignette, sharpen, grain
     bloom_from: vec4<u32>, // width, height, buffer offset, 1 to sample scene radiance
-    bloom_to: vec4<u32>, // width, height, buffer offset, -
+    bloom_to: vec4<u32>, // width, height, buffer offset, unused
 };
 
 @group(0) @binding(0) var<uniform> Q: Post;

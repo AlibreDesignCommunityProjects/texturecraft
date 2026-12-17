@@ -91,6 +91,43 @@ fn mesh_map_edits_update_all_sets_without_copying_unedited_fields() {
 }
 
 #[test]
+fn the_curvature_checkbox_switches_to_relative_units_when_the_radius_is_large() {
+    use serde_json::json;
+    use texturecraft_engine::{execute, formats};
+
+    let mut harness = harness(Some(BakedMap::Curvature));
+    let session = &mut harness.state_mut().session;
+    let mut mesh = (*session.mesh).clone();
+    let (min, max) = mesh.bounds();
+    let scale = 180.0 / (max - min).max_element();
+    for position in &mut mesh.positions {
+        *position *= scale;
+    }
+
+    let bytes = formats::mesh_export::obj_bytes(&mesh, "larger").unwrap();
+    session.reimport_mesh(Some(formats::MeshFile { name: "larger.obj".into(), bytes, warnings: Vec::new() }), false).unwrap();
+    execute(
+        session,
+        "bake.settings",
+        &json!({"ts": "all", "patch": {"maps": {"curvature": {"parameters": {
+            "method": CurvatureMethod::Mesh, "mesh": {"relative_to_bounding_box": false, "sampling_radius": 50.0}
+        }}}}}),
+    )
+    .unwrap();
+    let expected = session.bake_distance_limits().sampling_radius(true);
+    harness.run_steps(3);
+    select_map(&mut harness, "Curvature");
+
+    click_checkbox(&mut harness, "Relative to Bounding Box");
+
+    for set in &harness.state().session.doc.project.texture_sets {
+        let mesh = set.bake.maps.curvature.parameters.mesh;
+        assert!(mesh.relative_to_bounding_box);
+        assert_eq!(mesh.sampling_radius, expected);
+    }
+}
+
+#[test]
 fn common_settings_edits_update_all_sets_and_keep_their_map_selection() {
     let mut harness = harness(Some(BakedMap::AmbientOcclusion));
     let session = &mut harness.state_mut().session;
@@ -617,7 +654,9 @@ fn the_view_menu_picks_the_neutral_or_the_painted_material_in_bake_mode() {
     harness.run_steps(2);
 
     assert!(harness.state().ui.bake_visualization.neutral_shown, "bake mode starts on the neutral material");
-    harness.get_by_value("Neutral Material").click();
+
+    // A split shows the 3D and the 2D view, each with the picker of the one view list
+    harness.get_all_by_value("Neutral Material").next().unwrap().click();
     harness.run_steps(3);
 
     assert!(harness.query_by_label("UV checker").is_none(), "bake mode lists lighting and mesh maps only");
@@ -625,7 +664,8 @@ fn the_view_menu_picks_the_neutral_or_the_painted_material_in_bake_mode() {
     harness.run_steps(3);
 
     assert!(!harness.state().ui.bake_visualization.neutral_shown);
-    harness.get_by_value("Material");
+    assert!(harness.query_all_by_value("Neutral Material").next().is_none(), "every picker follows the pick");
+    harness.get_all_by_value("Material").next().unwrap();
 }
 
 #[test]
@@ -767,4 +807,123 @@ fn dragging_secondary_rays_is_one_undo_step() {
     let session = &harness.state().session;
     assert_ne!(session.doc.project.texture_sets[0].bake.maps.ao.parameters.rays.rays, rays_before, "the drag changed the rays");
     assert_eq!(session.history_labels().len(), history_steps + 1, "{:?}", session.history_labels());
+}
+
+#[test]
+fn cage_distance_reaches_five_units_on_a_180_unit_mesh() {
+    let mut mesh = texturecraft_engine::geom::primitives::material_ball();
+    let (bounds_min, bounds_max) = mesh.bounds();
+    let scale = 180.0 / (bounds_max - bounds_min).max_element();
+    for position in &mut mesh.positions {
+        *position *= scale;
+    }
+
+    let mut session = texturecraft_engine::Session::new_project("Large mesh", mesh, "builtin:material_ball", None, 128).unwrap();
+
+    // The sets share their cage settings, so the option is off on all of them, as the panel's check leaves it
+    for texture_set in &mut session.doc.project.texture_sets {
+        texture_set.bake.cage.relative_to_bounding_box = false;
+    }
+
+    session.add_high_poly_bytes("High.obj", b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n".to_vec()).unwrap();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1600.0, 1500.0))
+        .with_context_setup(texturecraft_ui_egui::framework::install_headless)
+        .build_eframe(|context| TextureCraftApp::new(context, session));
+    harness.state_mut().ui.mode = Mode::Baking;
+    harness.run_steps(4);
+    harness.state_mut().ui.dock.focus(Panel::CommonSettings);
+    harness.run_steps(3);
+
+    for label in ["Max Frontal Distance", "Max Rear Distance"] {
+        harness.get_by_label(label).scroll_to_me();
+        harness.run_steps(3);
+        type_slider_value(&mut harness, label, "5");
+    }
+    assert!(harness.state().toasts.iter().all(|toast| !toast.error), "no set refuses the distance");
+    let cage = &harness.state().session.doc.project.texture_sets[0].bake.cage;
+    assert_eq!((cage.max_frontal, cage.max_rear), (5.0, 5.0), "both distances reach 5 scene units on a 180-unit mesh");
+
+    click(&mut harness, "Relative to Bounding Box");
+
+    let frontal = harness.state().session.doc.project.texture_sets[0].bake.cage.max_frontal;
+    assert!(frontal < 1.0, "relative to the bounding box the distance is a share of the mesh again, not {frontal}");
+}
+
+#[test]
+fn high_poly_and_cage_show_command_has_no_default_key_and_toggles_both() {
+    let mut harness = harness(None);
+    let binding = texturecraft_ui_egui::keymap::bindings().iter().find(|binding| binding.id == "ui.bake.highPolyCage");
+    assert!(binding.is_some_and(|binding| binding.default.is_none()), "the action is listed in the shortcuts without a key");
+    harness.state_mut().ui.bake_visualization.project_mesh.shown = false;
+
+    let context = harness.ctx.clone();
+    texturecraft_ui_egui::menus::invoke(harness.state_mut(), &context, "ui.bake.highPolyCage");
+
+    let toggles = harness.state().ui.bake_visualization;
+    let hidden = toggles.visualization(0);
+    assert!(!hidden.high_poly.shown && !hidden.cage_surface.shown && !hidden.cage_wire.shown);
+    assert!(toggles.project_mesh.shown, "hiding both shows the project mesh, so the view never goes empty");
+    texturecraft_ui_egui::menus::invoke(harness.state_mut(), &context, "ui.bake.highPolyCage");
+    let shown = harness.state().ui.bake_visualization.visualization(0);
+    assert!(shown.high_poly.shown && shown.cage_surface.shown);
+}
+
+#[test]
+fn painting_the_cage_shows_only_the_selected_sets_meshes_until_it_stops() {
+    let mut harness = harness(None);
+    harness.state_mut().session.add_high_poly_bytes("High.obj", b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n".to_vec()).unwrap();
+    harness.state_mut().ui.dock.focus(Panel::CommonSettings);
+    harness.run_steps(3);
+    assert!(!harness.state().ui.bake_visualization.selected_set_only);
+
+    harness.get(by().label_contains("Paint Cage")).click();
+    harness.run_steps(3);
+
+    assert!(harness.state().ui.bake_paint_brush.on, "the cage brush is on");
+    let selected = harness.state().session.ts();
+    assert_eq!(harness.state().ui.bake_visualization.visualization(selected).only_set, Some(selected), "the other sets' cages don't cover it");
+    harness.state_mut().ui.mode = Mode::Painting;
+    harness.run_steps(3);
+    assert!(!harness.state().ui.bake_visualization.selected_set_only, "the switch goes back once painting stops");
+}
+
+/// The top-bar button whose label starts with `name` (its tooltip adds the shortcut), and whether it is enabled
+fn top_bar_button(harness: &Harness<'_, TextureCraftApp>, name: &str) -> Option<bool> {
+    harness
+        .get_all_by_role(Role::Button)
+        .find(|button| button.accesskit_node().label().is_some_and(|label| label.starts_with(name)))
+        .map(|button| !button.accesskit_node().is_disabled())
+}
+
+#[test]
+fn baking_keeps_the_view_layout_and_its_shortcuts_and_rendering_greys_the_layout() {
+    use texturecraft_ui_egui::state::ViewLayout;
+
+    // Frames past the tooltip delay
+    const TOOLTIP_FRAMES: usize = 60;
+
+    let mut harness = harness(Some(BakedMap::AmbientOcclusion));
+    harness.state_mut().ui.layout = ViewLayout::Only3D;
+    harness.run_steps(3);
+    assert_eq!(top_bar_button(&harness, "3D view only"), Some(true), "Baking has the layout dropdown");
+    assert!(top_bar_button(&harness, "Perspective").is_some(), "and the camera type");
+    let bake_x = |harness: &Harness<'_, TextureCraftApp>| harness.get_by_label_contains("Return to Painting Mode").rect().center().x;
+    let alone = bake_x(&harness);
+    harness.key_press(egui::Key::F1);
+    harness.run_steps(3);
+    assert_eq!(harness.state().ui.layout, ViewLayout::Split, "F1 works in Baking");
+    assert!(bake_x(&harness) < alone, "the Bake bar moves under the 3D half of the split");
+
+    harness.state_mut().ui.mode = Mode::Rendering;
+    harness.run_steps(4);
+    assert_eq!(top_bar_button(&harness, "3D/2D views"), Some(false), "Rendering shows only the 3D view, so its layout is greyed");
+
+    let reason = "Rendering mode shows the 3D view only";
+    assert!(harness.query_by_label_contains(reason).is_none(), "no reason before hovering");
+    let layout = harness.get_all_by_role(Role::Button).find(|button| button.accesskit_node().label().is_some_and(|label| label.starts_with("3D/2D views")));
+    let layout = layout.expect("the greyed layout dropdown").rect();
+    harness.hover_at(layout.center());
+    harness.run_steps(TOOLTIP_FRAMES);
+    assert!(harness.query_by_label_contains(reason).is_some(), "hovering the greyed layout says why");
 }

@@ -41,13 +41,21 @@ const QUALITIES: [(u32, &str); 6] = [
     (256, n_("Ultra (256 spp)")),
 ];
 
+/// The panel's gap from the view's top: under the view's centred header when the view is too narrow for both side by side
+fn panel_top(view: Rect) -> f32 {
+    use crate::viewport::{VIEW_HEADER_HEIGHT, VIEW_HEADER_TOP_GAP, VIEW_HEADER_WIDTH};
+
+    let beside_header = view.left() + PANEL_MARGIN + PANEL_WIDTH <= view.center().x - VIEW_HEADER_WIDTH * 0.5;
+    if beside_header { PANEL_MARGIN } else { VIEW_HEADER_TOP_GAP + VIEW_HEADER_HEIGHT + PANEL_MARGIN }
+}
+
 /// The Baking Visualization panel in the top-left corner of bake mode's 3D view `view`
 pub(crate) fn bake_visualization_panel(app: &mut TextureCraftApp, ui: &Ui, view: Rect) {
     let matching_error_applies = super::matching_error_applies(&app.session);
     let (shown, selected) = (app.live_preview.shown(), super::live_preview::map_settings_shown(app).map(|target| target.map));
     let toggles = &mut app.ui.bake_visualization;
     let tokens = Tokens::get(ui.ctx());
-    egui::Area::new(ui.scope_id().with("bake_visualization_panel")).fixed_pos(view.left_top() + vec2(PANEL_MARGIN, PANEL_MARGIN)).constrain_to(view).show(
+    egui::Area::new(ui.scope_id().with("bake_visualization_panel")).fixed_pos(view.left_top() + vec2(PANEL_MARGIN, panel_top(view))).constrain_to(view).show(
         ui.ctx(),
         |ui| {
             // Its own backing, so the panel reads in every theme over whatever the 3D view shows

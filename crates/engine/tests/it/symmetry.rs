@@ -374,6 +374,7 @@ fn tiled_mirror_dab(source_resolution: u32, surface_gap: f32) -> (bool, bool, bo
         let color = session.caches[0].composite.value(Channel::BaseColor, (u * width as f32) as u32, (v * height as f32) as u32);
         color[0] > 0.85 && color[1] < 0.15
     };
+
     // The brush radius is 0.03 in the view, so a copy should still cover this point
     (red_at(source), red_at(copy), red_at([copy[0] + 0.02, copy[1]]))
 }

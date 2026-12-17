@@ -672,55 +672,56 @@ fn content_levels_remap_the_channel_they_affect() {
 
 #[test]
 fn rgb_levels_commands_edit_components_before_the_combined_curve() {
-    let mut s = session();
-    execute(&mut s, "layer.add.fill", &json!({"color": [0.25, 0.5, 0.75], "roughness": 0.8})).unwrap();
-    let effect = id(execute(&mut s, "effect.add.levels", &json!({"target": "content", "rgb": {"red": {"gamma": 2.0}}})).unwrap(), "effect");
+    let mut session = session();
+    execute(&mut session, "layer.add.fill", &json!({"color": [0.25, 0.5, 0.75], "roughness": 0.8})).unwrap();
+    let effect = id(execute(&mut session, "effect.add.levels", &json!({"target": "content", "rgb": {"red": {"gamma": 2.0}}})).unwrap(), "effect");
 
-    assert!(close(center(&mut s, Channel::BaseColor), [0.5, 0.5, 0.75]), "the red curve leaves green and blue alone");
-    assert!(close(center(&mut s, Channel::Roughness), [0.8; 3]));
+    assert!(close(center(&mut session, Channel::BaseColor), [0.5, 0.5, 0.75]), "the red curve leaves green and blue alone");
+    assert!(close(center(&mut session, Channel::Roughness), [0.8; 3]));
 
-    execute(&mut s, "effect.set", &json!({"effect": effect, "outHigh": 0.5, "rgb": {"blue": {"outLow": 0.25}}})).unwrap();
+    execute(&mut session, "effect.set", &json!({"effect": effect, "outHigh": 0.5, "rgb": {"blue": {"outLow": 0.25}}})).unwrap();
 
-    assert!(close(center(&mut s, Channel::BaseColor), [0.25, 0.25, 0.40625]), "the combined curve reads the component results");
-    let report = execute(&mut s, "project.inspect", &Value::Null).unwrap();
+    assert!(close(center(&mut session, Channel::BaseColor), [0.25, 0.25, 0.40625]), "the combined curve reads the component results");
+
+    let report = execute(&mut session, "project.inspect", &Value::Null).unwrap();
     let reported = &report["layers"][0]["contentEffects"][0];
     assert_eq!(reported["rgb"]["red"]["gamma"], 2.0);
     assert_eq!(reported["rgb"]["blue"]["outLow"], 0.25);
     assert_eq!(reported["levels"][4], 0.5);
 
-    execute(&mut s, "effect.set", &json!({"effect": effect, "affects": "roughness"})).unwrap();
+    execute(&mut session, "effect.set", &json!({"effect": effect, "affects": "roughness"})).unwrap();
 
-    assert!(close(center(&mut s, Channel::BaseColor), [0.25, 0.5, 0.75]));
-    assert!(close(center(&mut s, Channel::Roughness), [0.4; 3]), "the scalar channel only uses the combined curve");
+    assert!(close(center(&mut session, Channel::BaseColor), [0.25, 0.5, 0.75]));
+    assert!(close(center(&mut session, Channel::Roughness), [0.4; 3]), "the scalar channel only uses the combined curve");
 
-    execute(&mut s, "effect.set", &json!({"effect": effect, "affects": "baseColor"})).unwrap();
+    execute(&mut session, "effect.set", &json!({"effect": effect, "affects": "baseColor"})).unwrap();
 
-    assert!(close(center(&mut s, Channel::BaseColor), [0.25, 0.25, 0.40625]), "switching back restores the saved RGB curves");
+    assert!(close(center(&mut session, Channel::BaseColor), [0.25, 0.25, 0.40625]), "switching back restores the saved RGB curves");
 
-    execute(&mut s, "effect.set", &json!({"effect": effect, "rgb": {"red": null}})).unwrap();
+    execute(&mut session, "effect.set", &json!({"effect": effect, "rgb": {"red": null}})).unwrap();
 
-    assert!(close(center(&mut s, Channel::BaseColor), [0.125, 0.25, 0.40625]), "a reset preserves the other curves");
+    assert!(close(center(&mut session, Channel::BaseColor), [0.125, 0.25, 0.40625]), "a reset preserves the other curves");
 }
 
 #[test]
 fn rgb_levels_commands_reject_invalid_edits_without_changing_the_effect() {
-    let mut s = session();
-    execute(&mut s, "layer.add.fill", &json!({"color": [0.25, 0.5, 0.75]})).unwrap();
-    let effect = id(execute(&mut s, "effect.add.levels", &json!({"target": "content"})).unwrap(), "effect");
-    let before = s.doc.project.effect(LayerId(effect)).unwrap().1.kind.clone();
+    let mut session = session();
+    execute(&mut session, "layer.add.fill", &json!({"color": [0.25, 0.5, 0.75]})).unwrap();
+    let effect = id(execute(&mut session, "effect.add.levels", &json!({"target": "content"})).unwrap(), "effect");
+    let before = session.doc.project.effect(LayerId(effect)).unwrap().1.kind.clone();
 
     for params in [
         json!({"effect": effect, "outHigh": 0.5, "rgb": {"red": {"gamma": "invalid"}}}),
         json!({"effect": effect, "rgb": {"orange": {"gamma": 2.0}}}),
         json!({"effect": effect, "affects": "roughness", "rgb": {"red": {"gamma": 2.0}}}),
     ] {
-        assert!(execute(&mut s, "effect.set", &params).is_err(), "{params}");
-        assert_eq!(s.doc.project.effect(LayerId(effect)).unwrap().1.kind, before, "{params}");
+        assert!(execute(&mut session, "effect.set", &params).is_err(), "{params}");
+        assert_eq!(session.doc.project.effect(LayerId(effect)).unwrap().1.kind, before, "{params}");
     }
 
     for mut args in [json!({"target": "mask"}), json!({"target": "content", "affects": "roughness"})] {
         args["rgb"] = json!({"red": {"gamma": 2.0}});
-        assert!(execute(&mut s, "effect.add.levels", &args).is_err(), "{args}");
+        assert!(execute(&mut session, "effect.add.levels", &args).is_err(), "{args}");
     }
 }
 

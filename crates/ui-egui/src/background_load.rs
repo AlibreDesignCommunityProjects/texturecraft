@@ -65,7 +65,7 @@ impl TextureCraftApp {
         let file_name = task.file_name();
         let project_id = self.session.project_id;
         let saved_data_revision = self.session.saved_data_revision();
-        let (sender, output) = mpsc::channel();
+        let (sender, output) = mpsc::sync_channel(1);
 
         // A canceled worker drops its result before signaling completion
         let finished = crate::spawn_worker("texturecraft-load", move || {

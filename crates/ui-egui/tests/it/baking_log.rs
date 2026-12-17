@@ -315,3 +315,70 @@ fn a_matching_name_cut_short_shows_in_full_on_hover() {
 
     assert_eq!(harness.query_all_by_label(&label).count(), 2, "the tooltip carries both names in full");
 }
+
+#[test]
+fn the_failed_maps_line_opens_the_baking_log_and_a_clean_bake_clears_it() {
+    let mut harness = harness();
+    bake_with_set_1_failing(&mut harness, &[BakedMap::Id]);
+    let set = harness.state().session.doc.project.texture_sets[1].name.clone();
+    assert!(harness.query_by_label_contains(&format!("1 map of {set} failed.")).is_some(), "the line names the failed set");
+
+    harness.state_mut().ui.dock.close(Panel::BakingLog);
+    harness.run_steps(3);
+    harness.get_by_label("Open the Baking Log").click();
+    harness.run_steps(3);
+    assert!(harness.state().ui.dock.is_visible(Panel::BakingLog));
+
+    harness.state_mut().start_bake(vec![0]);
+    run_to_the_end(&mut harness);
+    assert!(harness.query_by_label_contains(&format!("of {set} failed.")).is_none(), "a clean bake clears the line");
+}
+
+#[test]
+fn the_baking_log_link_can_be_clicked_below_a_long_name_in_a_narrow_3d_pane() {
+    use texturecraft_ui_egui::state::ViewLayout;
+
+    let mut harness = harness();
+    let app = harness.state_mut();
+    app.ui.layout = ViewLayout::Split;
+    app.ui.split_ratio = 0.3;
+    let name = "Material detail ".repeat(7);
+    texturecraft_engine::execute(&mut app.session, "textureSet.rename", &serde_json::json!({"ts": 1, "name": name.trim_end()})).unwrap();
+    bake_with_set_1_failing(&mut harness, &[BakedMap::Id]);
+    harness.state_mut().ui.dock.close(Panel::BakingLog);
+    harness.run_steps(4);
+
+    let link = harness.get_by_role_and_label(Role::Link, "Open the Baking Log");
+    assert!(harness.state().viewport_rect.contains_rect(link.rect()), "the link fits in the 3D pane");
+    link.click();
+    harness.run_steps(3);
+
+    assert!(harness.state().ui.dock.is_visible(Panel::BakingLog));
+}
+
+#[test]
+fn the_failed_maps_line_counts_nonadjacent_sets_once() {
+    use serde_json::json;
+    use texturecraft_ui_egui::control::handle;
+
+    let mut harness = harness();
+    harness.state_mut().ui.dock.close(Panel::BakingLog);
+    for set in &mut harness.state_mut().session.doc.project.texture_sets {
+        set.uv_tiles = vec![1001];
+        set.bake_excluded_tiles.insert(1001);
+        set.bake.maps.select([BakedMap::Id]);
+    }
+
+    let context = harness.ctx.clone();
+    let result = handle(harness.state_mut(), &context, "ui.bake.start", &json!({"ts": [0, 1, 0]}));
+    assert!(result.get("error").is_none(), "{result}");
+    run_to_the_end(&mut harness);
+
+    harness.get_by_label_contains("3 maps of 2 texture sets failed.");
+
+    harness.get_by_role_and_label(Role::Link, "Open the Baking Log").click();
+    harness.run_steps(3);
+    let name = &harness.state().session.doc.project.texture_sets[0].name;
+    let action = format!("Open the {name} ID settings");
+    assert_eq!(harness.query_all_by_label(&action).count(), 2, "both failed rows expose their settings button");
+}

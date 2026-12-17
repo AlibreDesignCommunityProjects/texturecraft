@@ -273,6 +273,7 @@ impl Pickup {
         if view.iter().any(|v| !(0.0..1.0).contains(v)) {
             return [-1, -1];
         }
+
         let [u, v] = self.uv_layout.atlas_uv(view);
         [(u * w).floor() as i64, (v * h).floor() as i64]
     }
@@ -1033,15 +1034,17 @@ mod tests {
         let mut set = texturecraft_core::TextureSet::new("Tiles", 0, TILE / 2);
         set.uv_tiles = vec![1001, 1002, 1011, 1012];
         set.tile_resolutions.insert(1012, TILE / 4);
-        let (c, g) = setup(|x| x as f32 / TILE as f32);
-        let mut p = Pickup::new(PickupMode::Clone { offset: [-32, 0] }, c, g, [Channel::Roughness]);
-        p.set_uv_layout(set.block_scales());
-        assert_eq!(p.shifted_texel(40, 8, [-32, 0]), [17, 17]);
-        assert_eq!(p.shifted_texel(41, 8, [-32, 0]), [19, 17]);
+        let (composite, gbuffer) = setup(|x| x as f32 / TILE as f32);
+        let mut pickup = Pickup::new(PickupMode::Clone { offset: [-32, 0] }, composite, gbuffer, [Channel::Roughness]);
+        pickup.set_uv_layout(set.block_scales());
 
-        p.mode = PickupMode::Smudge { strength: 1.0 };
+        assert_eq!(pickup.shifted_texel(40, 8, [-32, 0]), [17, 17]);
+        assert_eq!(pickup.shifted_texel(41, 8, [-32, 0]), [19, 17]);
+
+        pickup.mode = PickupMode::Smudge { strength: 1.0 };
         let mut alpha = TileImage::new(TILE, TILE, 1);
-        let mut dab = |x, y, center| p.stamp(&mut alpha, &disc(x, y, 2), center, None, StampBlending::Normal);
+        let mut dab = |x, y, center| pickup.stamp(&mut alpha, &disc(x, y, 2), center, None, StampBlending::Normal);
+
         assert!(!dab(29, 16, [31.0, 16.0]));
         assert!(!dab(34, 8, [31.5, 8.0]));
         assert!(dab(29, 16, [33.0, 16.0]));

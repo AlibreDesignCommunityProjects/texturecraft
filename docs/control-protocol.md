@@ -238,7 +238,20 @@ before the edit is applied as one undo step. `model` still replaces the complete
 when combined, `patch` follows `model`, then the flat command parameters apply. Omitting `ts`
 still targets the active set. Pass `exactTargets: true` to `bake.settings` to edit the named sets
 without updating their sync partners or changing group membership. When such a patch changes ray
-or curvature distance units, it clamps an omitted distance per set if it exceeds the new limit.
+distance units, it clamps an omitted distance per set if it exceeds the new limit. Changing
+curvature distance units clamps an omitted sampling radius per set, including sync partners,
+if that radius exceeds the destination limit.
+A numeric `ao.maxDistance`, `thickness.maxDistance` or `bentNormal.maxDistance` overrides
+the shared `maxDistance` for that map. With or without a patch, the resulting maximum must
+reach the map's minimum distance on every target, even when that map is unchecked.
+In scene units (Relative to Bounding Box off) the cage distances, Max Occluder Distance and the
+curvature Sampling Radius reach at least what they reach relative to the bounding box on the
+loaded mesh's longest side, and never less than 0.05, 10 and 1; the short `maxFrontal`,
+`maxRear` and `maxDistance` forms are cut at those limits or at 1 (cage) and 10 (occluder),
+whichever is larger. Switching the cage's `relative_to_bounding_box` converts each set's cage
+distances that the call leaves out, sync partners included, so the cage stays where it was.
+If a converted distance exceeds the new unit's limit, the patch is refused. Supply a distance
+within the new limit to switch units and resize the cage in the same edit.
 For Position, `positionOneAxis: true` keeps each set's existing single axis and switches an
 All Axis set to X. Passing `false` switches each target to All Axis.
 
@@ -247,8 +260,10 @@ Pass `true` to make each height follow its width. An explicit height goes in the
 `common.resolution_height` patch.
 
 Pass `invertMaps: true` to reverse each target's checked maps individually. If `maps` is
-also supplied, inversion follows that selection. `exactTargets`, `outputSizeLinked`,
-`positionOneAxis` and `invertMaps` require JSON booleans.
+also supplied, inversion follows that selection. Pass `invertEnabled: true` to flip whether
+each target set is checked for baking (the Baking list's Invert Checked Texture Sets).
+`exactTargets`, `outputSizeLinked`, `positionOneAxis`, `invertMaps` and `invertEnabled` require
+JSON booleans.
 
 Settings passed to `bake.run` follow the default sync rules, while only the requested texture
 sets bake. The settings and baked maps share one undo step.
@@ -256,7 +271,8 @@ sets bake. The settings and baked maps share one undo step.
 Bake presets are saved settings in the UI state (Mesh Map Bakers > Presets). Loading one is
 `bake.settings {ts: <index>, model: <the preset's settings>, preserveEnabled: true, preset: true}`.
 With a Shift range, loading uses the selected indices as `ts` and sets `exactTargets: true`.
-Apply to All Texture Sets uses `ts: "all"` and the active set's `model`. Each action is one undo step.
+Apply to All Texture Sets uses `bake.copy {what: "settings", ts: "all"}` to copy the active set's
+settings while keeping each set's Include in Bake flag and sync membership. Each action is one undo step.
 When a bake started in the app ends, a toast counts the new maps and failed sets, and shows the
 elapsed time. On failure, the toast can open the Log. The session log gets `Bake finished: N maps in T` and `Bake of texture set N failed: <error>`.
 
@@ -359,8 +375,8 @@ keeps its state in a throwaway file.
 | `ui.menu.invoke` ids `ui.help.releaseNotes`, `ui.help.showLog`, `ui.help.exportLog` | `{id}` | Help > Release Notes opens the releases page in the browser; Help > Show Log opens the current desktop run's rolling `log.txt` in the system text-file handler; Help > Export Log exports the session log with each entry’s recorded UTC time, severity and source (a save dialog on desktop with a `Log_TextureCraft_<version>_<date>_<os>_<gpuMode>.txt` name, a download on the web) |
 | `ui.menu.invoke` id `ui.wireframe` | `{id}` | Show mesh wireframe: shows or hides the mesh wireframe in the 3D and 2D views (the Display Settings check box). It has no menu entry and no default key; bind it in Settings > Shortcuts. The key bindings `camera.next` and `camera.previous` (Select next camera `>`, Select previous camera `<`) and `ui.mode.bake` (F8) run the same commands as before |
 | `ui.reset` | | resets the panels, view settings and interface language without asking for confirmation. Other preferences and shortcuts stay |
-| `ui.bake.start` | `{ts?: index \| [indices]}` (default: the sets ticked in Bake mode) | Opens Bake mode and bakes in the background like the Bake button: the 3D view shows the maps landing on the model as they finish (see *Live bake preview*). → the `bake.preview` state. Errors when a bake is already running |
-| `ui.bake.cancel` | | Stops the running bake and restores the previous view mode. Finished sets stay applied. Eligible maps from the current set are kept in one undo step (see *Live bake preview*) |
+| `ui.bake.start` | `{ts?: index \| [indices]}` (default: the sets ticked in Bake mode) | Opens Bake mode and bakes in the background like the Bake button: with live preview on, the 3D view shows the maps landing on the model as they finish (see *Live bake preview*). → the `bake.preview` state. Errors when a bake is already running or the current project is waiting for a bake or unsaved-changes decision about leaving |
+| `ui.bake.cancel` | | Stops the running bake and restores the view mode the preview replaced (live preview off leaves the view as it is). Finished sets stay applied. Eligible maps from the current set are kept in one undo step (see *Live bake preview*) |
 | `ui.set` | fields of the UI state, e.g. `{"layout": "Only3D"}`; `dock` is the panel layout, a craft-ui docking `Workspace` (`{version, layout: {root, floating}, hidden}`; `root` is a tree of `Split`, `Tabs` and `Stack` nodes over the panels `Viewport`, `Assets`, `TextureSetList`, `Layers`, `TextureSetSettings`, `Properties`, `Display`, `Shader`, `History`, `Log`, `BakingLog`, `MeshMapBakers`, `BakeMaps`, `BakeSettings`, `Export` and `Renderer` (a floating window holding one right-bar panel is that panel undocked); `hidden` lists where each closed panel was, so reopening it puts it back; a layout that does not read or has no docked `Viewport` becomes the default), `prefs` the settings (`{"language": "ja", "viewport_texture": 1, "brightness": "light", "accent": "blue"}`; missing fields take their defaults; `brightness` is `dark`, `mediumDark` (default), `mediumLight` or `light`, `accent` `copper` (default), `coral`, `blue`, `violet`, `green`, `amber` or `pink`, applied on the next frame; `system_title_bar` `true` has the system draw the title bar from the next start), `keymap` the custom shortcuts (`{"file.save": "F5"}`, `""` unbinds), `log_channel` the Log panel's tab (`General` or `Assets`) | `null` |
 | `viewport.screenshot` | `{view?: "3d" \| "2d"}` | `{width, height, png}` (PNG, base64) |
 | `ui.screenshot` | | `{width, height, png}` of the whole window, after the next frame |
@@ -420,9 +436,14 @@ also `session.inspect`'s `bakePreview`:
 
 ```json
 {"active": true, "show": "follow", "shown": "ambientOcclusion", "newest": "ambientOcclusion",
- "restore": "Material", "stage": {"set": 0, "map": "curvature", "n": 3, "total": 4},
+ "restore": "Material", "keepsView": false, "stage": {"set": 0, "map": "curvature", "n": 3, "total": 4},
  "sets": [{"set": 0, "order": ["id", "ambientOcclusion", "curvature", "height"], "done": ["id", "ambientOcclusion"]}]}
 ```
+
+With Settings > General > "Enable live preview baking process" off, a bake (and an automatic
+rebake) leaves the view mode alone: `keepsView` is `true`, the view keeps showing the document's
+maps until each set is applied, setup overlays stay, painting is still paused, and setting `show`
+is an error.
 
 `{"active": false}` when no bake is shown; setting `show` then is an error. Drive a bake with
 `ui.bake.start` and poll `ui.inspect`'s `bakeStatus` / `bakePreview` (and `viewport.screenshot`)
@@ -507,8 +528,11 @@ or `"horizontal"`, for the 3D view's zoom drag and the Zoom navigation button in
 `gpu_raytracing` (false keeps bake rays on the CPU), `show_world_axes` (the 3D view's X, Y and Z
 corner, default true) and `libraries`
 (the folders the shelf scans for saved smart materials and masks). `live_preview_baking` enables
-the automatic Bake mode map preview when the panel's Map Preview switch is also on.
-`show_keyboard_helper`, `only_selected_material_when_painting` and `save_preprocessed_scene_files`
+the automatic Bake mode map preview when the panel's Map Preview switch is also on, and lets a
+bake or automatic rebake show each map in the 3D view as it finishes (off leaves the view alone).
+`save_preprocessed_scene_files` (default true on native builds) keeps the prepared high polys'
+ray trees in the `prepared` folder of `local_cache_directory`, so loading the same files again
+starts sooner. Agent requests and `serve` skip this cache. `show_keyboard_helper` and `only_selected_material_when_painting`
 are stored preferences for future use. Cooked material maps and packages for MaterialCraft go to
 the `work` folder of `local_cache_directory`; an empty or relative path selects the app's per-user
 cache directory, or the profile cache for Nightly.
@@ -635,7 +659,12 @@ empty one; `agent_folders` names them. In the window:
   `.delete`, `export.preset.save`, `.remove`, `project.template.save`). Nothing in the settings
   folder is opened or written, even when an agent folder holds it.
 - An agent doesn't replace or close a project with unsaved changes (`project_open`, `mesh_import`,
-  `file.close`, `project.new`, `project.sample`): it saves first, or asks the person.
+  `file.close`, `project.new`, `project.sample`): it saves first, or asks the person. While a bake
+  runs these are refused too, as is `command.run` of `file.open`, `file.new`, `file.close`,
+  `project.new` or `project.sample` on the `--control` channel: cancel the bake first
+  (`ui.bake.cancel`), or ask the person. The window asks the person the same before it quits or
+  replaces the project. An automatic rebake is not held for: it stops, and runs again the next
+  time its map is out of date in Baking mode.
 - Screenshots are downscaled to 2048 px a side, so a reply stays within the agent server's 8 MiB.
 
 TextureCraft writes no MCP client configuration: register `texturecraft-cli mcp` as below. The

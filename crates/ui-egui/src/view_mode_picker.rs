@@ -55,13 +55,13 @@ fn section(ui: &mut Ui, title: &str) {
     ui.label(RichText::new(tr(title)).italics().color(tokens.text_dim));
 }
 
-/// The picker: a combo of the view modes under their section titles. In Bake mode it offers the material and the mesh maps only.
+/// The picker: a combo of the view modes under their section titles, only the material and the mesh maps in Bake mode
 pub(crate) fn show(app: &mut TextureCraftApp, child: &mut Ui, id_salt: &str, width: f32) {
     let project_open = app.session.project_open;
 
     // Bake mode lights the project mesh with the neutral material unless the painted one is asked for
     let baking = app.ui.mode == crate::state::Mode::Baking;
-    let neutral = baking && app.session.view == ViewMode::Material && app.ui.bake_visualization.neutral_shown;
+    let neutral = crate::viewport::neutral_shown(app);
     let label = match app.session.view {
         _ if neutral => tr("Neutral Material").to_owned(),
         ViewMode::MeshMap(map) if baking => tr(crate::i18n::baked_map_label(map)).to_owned(),

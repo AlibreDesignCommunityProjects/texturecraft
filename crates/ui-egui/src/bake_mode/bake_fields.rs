@@ -3,6 +3,8 @@ use std::ops::RangeInclusive;
 use serde::Serialize;
 use serde_json::{Value, json};
 
+use texturecraft_engine::bake::BakeDistanceLimits;
+
 use crate::property_sheet::PropertySheet;
 
 use super::bake_setting_edits::BakeSettingEdits;
@@ -17,6 +19,11 @@ pub(super) struct BakeFields<'a> {
 impl<'a> BakeFields<'a> {
     pub(super) fn new(edits: &'a mut BakeSettingEdits, patch_prefix: String) -> Self {
         Self { edits, patch_prefix }
+    }
+
+    /// How far the panel's distances may reach on the loaded mesh
+    pub(super) fn distance_limits(&self) -> BakeDistanceLimits {
+        self.edits.distance_limits
     }
 
     pub(super) fn edits_range(&self) -> bool {

@@ -10,8 +10,8 @@
 struct Globals {
     view_proj: mat4x4<f32>,
     inv_view_proj: mat4x4<f32>, // background rays: a perspective camera even when the view is orthographic
-    eye: vec4<f32>,      // xyz eye position, w -
-    env: vec4<f32>,      // x rotation (radians), y max lod, z AO intensity, w lit single-channel view (1: the channel on a lit neutral material)
+    eye: vec4<f32>,      // xyz eye position, w unused
+    env: vec4<f32>,      // rotation in radians, max LOD, AO strength, light a channel on neutral material
     sh: array<vec4<f32>, 9>,
     mode: vec4<f32>,     // x view mode, y channel index, z UV view height strength, w normal Y sign
     bg: vec4<f32>,       // x environment opacity, y background blur lod, z UV view (1) or 3D (0), w wireframe opacity
@@ -19,24 +19,24 @@ struct Globals {
     light: vec4<f32>,    // xyz world direction to the key light (rotated with the environment), w intensity (0 = off)
     light_vp: mat4x4<f32>, // world -> shadow map clip space
     shadow: vec4<f32>,   // x shadows on (1), y shadow map texel (uv), z normal offset (world units), w shadow opacity (0..1)
-    material: vec4<f32>, // x specular/glossiness shading (1), y parallax occlusion (1), z accumulation sample index, w IOR of transmission
-    scatter: vec4<f32>,  // xyz per-channel diffuse wrap at scattering weight 1 (0 = Lambert), w G-buffer holds the scattering light (1)
-    fwd: vec4<f32>,      // xyz camera view direction (unit), w -
-    disp: vec4<f32>,     // x displacement on (1), y world units per unit of height at strength 1, z vertex spacing in UV units, w UV view normal mixing (1: combine)
-    refr: vec4<f32>,     // x screen-space refraction on (1), y lods of the scene behind, z refraction depth (world units), w dielectric F0 scale
+    material: vec4<f32>, // specular workflow, parallax occlusion, sample index, transmission IOR
+    scatter: vec4<f32>,  // rgb diffuse wrap at full scatter (0 for Lambert), w write scattering light
+    fwd: vec4<f32>,      // xyz unit camera direction, w unused
+    disp: vec4<f32>,     // displacement enabled, world units per height, UV vertex spacing, mix UV normals
+    refr: vec4<f32>,     // screen refraction enabled, background LOD count, world depth, dielectric F0 scale
     highlight: vec4<f32>, // rgb highlighted set's edge color in the scene (before exposure and tone mapping), a opacity
-    highlight_shift: vec4<f32>, // xy sideways shift of each highlight line copy (clip units), zw -
+    highlight_shift: vec4<f32>, // xy clip-space shift per highlight copy, zw unused
     set_hover: vec4<f32>, // rgb hovered set's scene color, a opacity
-    bake_high: vec4<f32>, // bake mode: rgb high poly color, a -
+    bake_high: vec4<f32>, // rgb high poly color, a unused
     bake_matching_error: vec4<f32>, // rgb color where the bake's rays miss the high poly, a its strength (0 hidden)
     bake_cage: vec4<f32>, // rgb cage surface color, a opacity
     bake_cage_wire: vec4<f32>, // rgb cage wireframe color, a opacity
     bake_missing_seam: vec4<f32>, // rgb color of hard edges without a UV seam, a opacity
     bake_neutral_color: vec4<f32>, // rgb the neutral material's color, a its reflection samples this frame
     bake_neutral: vec4<f32>, // x roughness, y metallic, z AO intensity of the neutral material, w on (1)
-    bake_bent_normal: vec4<f32>, // x, y how much the bent normal (in the aux texture) turns the diffuse light and dims reflections, zw -
-    uv_rotation: vec4<f32>, // UV view: x cos, y sin of the view rotation (counter-clockwise on screen), z view aspect (width / height); w Smooth (Sobel) height to normal (1) or Sharp (0)
-    height_slope: vec4<f32>, // xy height slope factors across and down the texture (y: columns over rows of a UV tile grid), zw -
+    bake_bent_normal: vec4<f32>, // xy bent normal influence on diffuse and reflections, zw unused
+    uv_rotation: vec4<f32>, // xy cosine and sine of screen CCW turn, z aspect, w Sobel (1) or sharp (0)
+    height_slope: vec4<f32>, // xy slope factors (y scales by UV grid columns over rows), zw unused
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;
@@ -438,6 +438,10 @@ const HORIZON_FADE_STRENGTH: f32 = 1.3;
 const UV_CHECKER_CELLS: f32 = 32.0;
 const UV_CHECKER_FINE_CELLS: f32 = 256.0;
 
+// Match VIEW_MODE_UV_NEUTRAL in the viewport
+const VIEW_MODE_UV_NEUTRAL: i32 = 5;
+const UV_NEUTRAL_GREY: f32 = 0.5;
+
 // Offset alpha dithering between accumulated frames
 const DITHER_FRAME_STEP: vec2<f32> = vec2<f32>(17.0, 59.0);
 
@@ -759,6 +763,10 @@ fn fs_uv(i: VOut) -> @location(0) vec4<f32> {
         var n_detail = clamp(textureSample(t_nrm, samp, i.uv).rgb, vec3<f32>(-1.0), vec3<f32>(1.0));
         n_detail.y *= g.mode.w;
         return raw_out(rnm(n_height, normalize(n_detail)) * 0.5 + 0.5);
+    }
+
+    if (mode == VIEW_MODE_UV_NEUTRAL) {
+        return data_out(vec3<f32>(UV_NEUTRAL_GREY));
     }
 
     if (mode == 3) {

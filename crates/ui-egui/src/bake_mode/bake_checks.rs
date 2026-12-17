@@ -16,11 +16,11 @@ const UV_OVERLAP_WARNING: f32 = 0.01;
 /// How many part names a warning spells out before "and N more"
 const NAMES_SHOWN: usize = 3;
 
-/// The warnings' gap above the bake bar
-const WARNINGS_GAP: f32 = 8.0;
+/// Gap between a card over the 3D view (pre-bake warnings, failed maps) and what it sits on
+pub(super) const CARD_GAP: f32 = 8.0;
 
-/// The warnings above bake mode's bake bar in the 3D view `viewport`, until a bake starts
-pub(crate) fn bake_warnings(app: &TextureCraftApp, ctx: &egui::Context, viewport: egui::Rect) {
+/// The warnings above `below` (bake mode's bake bar, or what sits on it) in the 3D view `viewport`, until a bake starts
+pub(crate) fn bake_warnings(app: &TextureCraftApp, ctx: &egui::Context, viewport: egui::Rect, below: egui::Rect) {
     if app.bake_progress().is_some() {
         return;
     }
@@ -31,17 +31,14 @@ pub(crate) fn bake_warnings(app: &TextureCraftApp, ctx: &egui::Context, viewport
     }
 
     let tokens = Tokens::get(ctx);
-    let above_bar = super::BAKE_BAR_MARGIN + ctx.global_style().spacing.interact_size.y + WARNINGS_GAP;
-    egui::Area::new(egui::Id::unique("bake_warnings")).constrain_to(viewport).anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -above_bar)).show(
-        ctx,
-        |ui| {
-            egui::Frame::popup(ui.style()).fill(tokens.panel).show(ui, |ui| {
-                for warning in warnings.iter() {
-                    ui.label(egui::RichText::new(format!("{}  {warning}", icon::WARNING)).color(tokens.warning));
-                }
-            });
-        },
-    );
+    let offset = (viewport.bottom() - below.top()).max(0.0) + CARD_GAP;
+    egui::Area::new(egui::Id::unique("bake_warnings")).constrain_to(viewport).anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -offset)).show(ctx, |ui| {
+        egui::Frame::popup(ui.style()).fill(tokens.panel).show(ui, |ui| {
+            for warning in warnings.iter() {
+                ui.label(egui::RichText::new(format!("{}  {warning}", icon::WARNING)).color(tokens.warning));
+            }
+        });
+    });
 }
 
 /// The warnings for the texture sets the next bake includes, worked out again only when what they read changes

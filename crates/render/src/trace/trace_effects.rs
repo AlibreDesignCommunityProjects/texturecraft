@@ -147,42 +147,61 @@ pub(super) fn encode(size: [u32; 2], display: &TraceDisplay, pixel: impl Fn(usiz
     rgba.try_reserve_exact(count * 4)?;
     rgba.resize(count * 4, 0);
 
-    rgba.par_chunks_exact_mut(4).enumerate().for_each(|(i, out)| {
-        let uv = pixel_uv(i, size);
-        let source = pixel(i);
-        let studio = backdrop(uv, display);
-        let shade = |amount| source.shade(display, studio, amount);
-        let mut color = if glow.is_empty() {
-            shade(Vec3::ZERO)
-        } else {
-            let amount = sample(uv, bloom_size, &|i| glow[i]) * (effects.bloom * BLOOM_GAIN);
-            shade(amount)
-        };
+    // A 1.5 KiB block shares sharpen samples without retaining a second frame
+    const BLOCK_PIXELS: usize = 128;
 
+    rgba.as_chunks_mut::<4>().0.par_chunks_mut(BLOCK_PIXELS).enumerate().for_each(|(block, pixels)| {
+        let start = block * BLOCK_PIXELS;
+        let shade_pixel = |index| pixel(index).shade(display, backdrop(pixel_uv(index, size), display), Vec3::ZERO);
+        let mut shades = [Vec3::ZERO; BLOCK_PIXELS];
+        let cached = &mut shades[..pixels.len()];
         if effects.sharpen > 0.0 {
-            let left = if i % width == 0 { i } else { i - 1 };
-            let right = if i % width == width - 1 { i } else { i + 1 };
-            let below = if i < count - width { i + width } else { i };
-            let above = if i >= width { i - width } else { i };
-
-            let base = if glow.is_empty() { color } else { shade(Vec3::ZERO) };
-            let shade_neighbor = |index| pixel(index).shade(display, backdrop(pixel_uv(index, size), display), Vec3::ZERO);
-            let blurred = (shade_neighbor(left) + shade_neighbor(right) + shade_neighbor(above) + shade_neighbor(below)) * 0.25;
-            color = (color + (base - blurred) * effects.sharpen * SHARPEN_GAIN).max(Vec3::ZERO);
+            for (offset, color) in cached.iter_mut().enumerate() {
+                *color = shade_pixel(start + offset);
+            }
         }
 
-        if effects.vignette > 0.0 {
-            let radius = (uv * 2.0 - Vec2::ONE).length() * VIGNETTE_CORNER_SCALE;
-            color *= 1.0 - effects.vignette * radius * radius * radius;
-        }
+        for (offset, out) in pixels.iter_mut().enumerate() {
+            let i = start + offset;
+            let uv = pixel_uv(i, size);
 
-        let mut encoded = Vec3::from_array(color.clamp(Vec3::ZERO, Vec3::ONE).to_array().map(texturecraft_texel::linear_to_srgb));
-        if effects.grain > 0.0 {
-            encoded = grain(encoded, pixel_center(i, width), effects.grain);
-        }
+            let mut color = if glow.is_empty() && effects.sharpen > 0.0 {
+                cached[offset]
+            } else if glow.is_empty() {
+                shade_pixel(i)
+            } else {
+                let amount = sample(uv, bloom_size, &|i| glow[i]) * (effects.bloom * BLOOM_GAIN);
+                pixel(i).shade(display, backdrop(uv, display), amount)
+            };
 
-        let [r, g, b] = (encoded.clamp(Vec3::ZERO, Vec3::ONE) * 255.0 + 0.5).to_array();
-        out.copy_from_slice(&[r as u8, g as u8, b as u8, 255]);
+            if effects.sharpen > 0.0 {
+                let column = i % width;
+                let left = if column == 0 { i } else { i - 1 };
+                let right = if column == width - 1 { i } else { i + 1 };
+                let below = if i < count - width { i + width } else { i };
+                let above = if i >= width { i - width } else { i };
+
+                let base = cached[offset];
+
+                // An index before this block wraps out of range and falls back to direct shading
+                let shade_neighbor = |index: usize| cached.get(index.wrapping_sub(start)).copied().unwrap_or_else(|| shade_pixel(index));
+                let blurred = (shade_neighbor(left) + shade_neighbor(right) + shade_neighbor(above) + shade_neighbor(below)) * 0.25;
+                color = (color + (base - blurred) * effects.sharpen * SHARPEN_GAIN).max(Vec3::ZERO);
+            }
+
+            if effects.vignette > 0.0 {
+                let radius = (uv * 2.0 - Vec2::ONE).length() * VIGNETTE_CORNER_SCALE;
+                color *= 1.0 - effects.vignette * radius * radius * radius;
+            }
+
+            let mut encoded = Vec3::from_array(color.clamp(Vec3::ZERO, Vec3::ONE).to_array().map(texturecraft_texel::linear_to_srgb));
+            if effects.grain > 0.0 {
+                encoded = grain(encoded, pixel_center(i, width), effects.grain);
+            }
+
+            let [r, g, b] = (encoded.clamp(Vec3::ZERO, Vec3::ONE) * 255.0 + 0.5).to_array();
+            out.copy_from_slice(&[r as u8, g as u8, b as u8, 255]);
+        }
     });
 
     Ok(rgba)

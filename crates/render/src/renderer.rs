@@ -186,7 +186,7 @@ pub struct Shade {
     pub height_to_normal: texturecraft_core::HeightToNormalMethod,
     /// -1 for DirectX normal maps in the normal channel, 1 for OpenGL.
     pub normal_y: f32,
-    /// 0 material, 1 channel, 2 mesh map (aux texture), 3 UV checker.
+    /// 0 material, 1 channel, 2 mesh map (aux texture), 3 UV checker, 4 combined normal, 5 flat grey (2D view only)
     pub view_mode: u32,
     /// Channel index for view mode 1 (channel order, see the shader).
     pub channel: u32,
@@ -3962,7 +3962,7 @@ impl Renderer {
             }
         };
 
-        // A lit single-channel view is shaded like the material; the other data views bypass exposure, tone mapping, effects and shadows
+        // Only a lit channel uses material lighting and post effects in a data view
         let solo_lit = s.solo_lit && s.view_mode == 1 && s.channel <= SOLO_LIT_LAST_CHANNEL && uv_view < 0.5;
         let data = uv_view > 0.5 || (s.view_mode != 0 && !solo_lit);
         let fx = |v: f32| if s.post_effects && !data { v.clamp(0.0, 1.0) } else { 0.0 };
@@ -3997,17 +3997,24 @@ impl Renderer {
         let fx_on = dof.is_some() || sss.is_some();
         let refraction = s.refraction && !data && frame.kind == ViewKind::Scene && self.mesh.is_some();
         let cam = &frame.camera;
-        let half_h = (cam.fov.clamp(5.0, 150.0).to_radians() * 0.5).tan();
+
+        // Match the camera projection and keep the focal scale finite near the eye
+        const MIN_DEPTH: f32 = 1e-6;
+        const MIN_FOV_DEGREES: f32 = 5.0;
+        const MAX_FOV_DEGREES: f32 = 150.0;
+
+        let half_fov_tangent = (cam.fov.clamp(MIN_FOV_DEGREES, MAX_FOV_DEGREES).to_radians() * 0.5).tan();
         let height = frame.size[1].max(1) as f32;
 
         // Perspective pixels per world unit vary with depth
-        let k = if cam.ortho { height / (2.0 * cam.distance.max(1e-6) * half_h) } else { height / (2.0 * half_h) };
-        let ppw = |z: f32| if cam.ortho { k } else { k / z.max(1e-6) };
+        let projection_scale = if cam.ortho { height / (2.0 * cam.distance.max(MIN_DEPTH) * half_fov_tangent) } else { height / (2.0 * half_fov_tangent) };
+        let pixels_per_world_unit = |z: f32| if cam.ortho { projection_scale } else { projection_scale / z.max(MIN_DEPTH) };
         let dof_c = dof.map_or([0.0; 4], |[focus, aperture]| {
-            let f = if focus > 0.0 { focus } else { cam.distance };
-            [aperture.max(0.0) * radius * ppw(f), f, MAX_COC * height, sample as f32]
+            let focus_distance = if focus > 0.0 { focus } else { cam.distance };
+            [aperture.max(0.0) * radius * pixels_per_world_unit(focus_distance), focus_distance, MAX_COC * height, sample as f32]
         });
-        let sss_d = sss.map_or([0.0; 4], |m| [m[0] * radius, m[1] * radius, m[2] * radius, k]);
+        let sss_d = sss.map_or([0.0; 4], |m| [m[0] * radius, m[1] * radius, m[2] * radius, projection_scale]);
+
         let fwd = cam.forward();
         let raw = GlobalsRaw {
             view_proj: vp.to_cols_array_2d(),

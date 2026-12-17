@@ -22,6 +22,7 @@ pub use bake_request::BakeRequest;
 pub use cage::{CageShell, HighPolyReach, RayStart, VertexReach};
 pub use high_poly::HighPoly;
 pub(crate) use mesh_extent::MeshExtent;
+pub use mesh_extent::mesh_scale;
 pub use name_pair::NamePair;
 pub use progress::Progress;
 pub use region_bake::{RegionBake, region_keeps_pixels};

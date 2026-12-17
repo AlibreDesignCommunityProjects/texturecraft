@@ -318,21 +318,23 @@ mod tests {
         use texturecraft_geom::glam::Vec2;
 
         for right in [128u32, 512] {
-            let mut s = udim_session();
-            execute(&mut s, "textureSet.tile.resolution", &json!({"tile": 1002, "resolution": right})).unwrap();
-            s.update();
+            let mut session = udim_session();
+            execute(&mut session, "textureSet.tile.resolution", &json!({"tile": 1002, "resolution": right})).unwrap();
+            session.update();
             let block = 256.max(right);
             let size = Vec2::new((2 * block) as f32, block as f32);
             let left_center = Vec2::splat(128.0) / size;
             let right_center = Vec2::new((block + right / 2) as f32, (right / 2) as f32) / size;
-            s.tool.brush.size = 0.025;
-            s.tool.brush.hardness = 1.0;
-            s.stroke_uv_points(&[left_center, right_center]).unwrap();
-            let id = s.doc.project.texture_sets[0].stack[0];
-            let img = s.doc.pixels.layer(id, Channel::BaseColor).unwrap();
+            session.tool.brush.size = 0.025;
+            session.tool.brush.hardness = 1.0;
+
+            session.stroke_uv_points(&[left_center, right_center]).unwrap();
+
+            let id = session.doc.project.texture_sets[0].stack[0];
+            let image = session.doc.pixels.layer(id, Channel::BaseColor).unwrap();
             for (origin, side, from, to) in [(0, 256, 128, 256), (block, right, 0, right / 2)] {
                 for x in from..to {
-                    let alpha = |y| img.get(origin + x, y)[3];
+                    let alpha = |y| image.get(origin + x, y)[3];
                     assert!(alpha(side / 2) > 0, "gap at {origin}+{x} with right tile {right}");
                     assert!(alpha(side / 2 + side / 16) > 0, "too thin at {origin}+{x} with right tile {right}");
                     assert_eq!(alpha(side / 2 + side / 8), 0, "too wide at {origin}+{x} with right tile {right}");
@@ -344,17 +346,19 @@ mod tests {
     #[test]
     fn mixed_tile_vertices_and_picks_agree_on_full_squares() {
         for right in [128u32, 512] {
-            let mut s = udim_session();
-            assert!(s.uv_view_vertices().is_none());
-            let original = s.mesh.uvs.clone();
-            execute(&mut s, "textureSet.tile.resolution", &json!({"tile": 1002, "resolution": right})).unwrap();
-            let vertices = s.uv_view_vertices().unwrap();
+            let mut session = udim_session();
+            assert!(session.uv_view_vertices().is_none());
+            let original = session.mesh.uvs.clone();
+
+            execute(&mut session, "textureSet.tile.resolution", &json!({"tile": 1002, "resolution": right})).unwrap();
+            let vertices = session.uv_view_vertices().unwrap();
+
             assert_eq!(vertices.len(), original.len());
-            for ((vertex, expected), packed) in vertices.iter().zip(original).zip(&s.mesh.uvs) {
+            for ((vertex, expected), packed) in vertices.iter().zip(original).zip(&session.mesh.uvs) {
                 assert_eq!(*vertex, [expected.x, expected.y, packed.x, packed.y]);
             }
 
-            let layout = s.doc.project.texture_sets[0].block_scales();
+            let layout = session.doc.project.texture_sets[0].block_scales();
             for view in [[0.375, 0.75], [0.875, 0.75]] {
                 let packed = layout.atlas_uv(view);
                 assert_eq!(layout.view_uv(packed, packed), view);
@@ -365,34 +369,41 @@ mod tests {
 
     #[test]
     fn mixed_tile_resolution_keeps_stored_path_handles_under_the_pointer() {
-        let mut s = udim_session();
-        execute(&mut s, "tool.path", &json!({"uvPoints": [[0.75, 0.5], [0.875, 0.5]], "commit": true})).unwrap();
-        let first = |s: &Session| s.doc.project.layers.values().flat_map(|l| &l.content_effects).find_map(|e| s.paths(e.id)).unwrap()[0].points[0];
-        assert_eq!(first(&s), [0.75, 0.5, 0.0]);
-        execute(&mut s, "textureSet.tile.resolution", &json!({"tile": 1002, "resolution": 128})).unwrap();
-        assert_eq!(first(&s), [0.625, 0.25, 0.0]);
-        execute(&mut s, "textureSet.resolution", &json!({"resolution": 512})).unwrap();
-        assert_eq!(first(&s), [0.5625, 0.125, 0.0]);
-        s.undo().unwrap();
-        assert_eq!(first(&s), [0.625, 0.25, 0.0]);
-        s.undo().unwrap();
-        assert_eq!(first(&s), [0.75, 0.5, 0.0]);
+        let mut session = udim_session();
+        execute(&mut session, "tool.path", &json!({"uvPoints": [[0.75, 0.5], [0.875, 0.5]], "commit": true})).unwrap();
+        let first =
+            |session: &Session| session.doc.project.layers.values().flat_map(|l| &l.content_effects).find_map(|e| session.paths(e.id)).unwrap()[0].points[0];
+        assert_eq!(first(&session), [0.75, 0.5, 0.0]);
+
+        execute(&mut session, "textureSet.tile.resolution", &json!({"tile": 1002, "resolution": 128})).unwrap();
+        assert_eq!(first(&session), [0.625, 0.25, 0.0]);
+
+        execute(&mut session, "textureSet.resolution", &json!({"resolution": 512})).unwrap();
+        assert_eq!(first(&session), [0.5625, 0.125, 0.0]);
+
+        session.undo().unwrap();
+        assert_eq!(first(&session), [0.625, 0.25, 0.0]);
+
+        session.undo().unwrap();
+        assert_eq!(first(&session), [0.75, 0.5, 0.0]);
     }
 
     #[test]
     fn mixed_tile_bake_paint_and_clone_marker_follow_the_view() {
         use texturecraft_geom::glam::Vec2;
 
-        let mut s = udim_session();
-        execute(&mut s, "textureSet.tile.resolution", &json!({"tile": 1002, "resolution": 128})).unwrap();
-        execute(&mut s, "bake.skew.paint", &json!({"points": [[0.25, 0.5], [0.625, 0.25]], "radius": 0.04, "size": 512, "hardness": 1.0})).unwrap();
-        let map = &s.doc.bake_paint[&(0, texturecraft_core::BakePaintTarget::Skew)];
+        let mut session = udim_session();
+        execute(&mut session, "textureSet.tile.resolution", &json!({"tile": 1002, "resolution": 128})).unwrap();
+
+        execute(&mut session, "bake.skew.paint", &json!({"points": [[0.25, 0.5], [0.625, 0.25]], "radius": 0.04, "size": 512, "hardness": 1.0})).unwrap();
+
+        let map = &session.doc.bake_paint[&(0, texturecraft_core::BakePaintTarget::Skew)];
         assert!(map.sample(Vec2::new(0.49, 0.5)) > 0.9);
         assert!(map.sample(Vec2::new(0.505, 0.25)) > 0.9);
         assert_eq!(map.sample(Vec2::new(0.625, 0.31)), 0.0);
 
-        s.tool.clone_source = Some(crate::session::CloneSource { uv: [0.25, 0.5], offset: Some([-0.375, 0.25]) });
-        assert_eq!(s.clone_source_marker_uv(Some(Vec2::new(0.6875, 0.25))), Some(Vec2::new(0.375, 0.5)));
+        session.tool.clone_source = Some(crate::session::CloneSource { uv: [0.25, 0.5], offset: Some([-0.375, 0.25]) });
+        assert_eq!(session.clone_source_marker_uv(Some(Vec2::new(0.6875, 0.25))), Some(Vec2::new(0.375, 0.5)));
     }
 
     fn smudge_across_seam(session: &mut Session, white: (u32, u32), centers: [f32; 2]) -> &TileImage {

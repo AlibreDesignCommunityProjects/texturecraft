@@ -65,19 +65,22 @@ fn text(notice: ShaderCompileNotice) -> String {
     if notice.hint { format!("{count}\n{}", tr("This happens once per material and GPU; the view updates when they are ready.")) } else { count }
 }
 
-/// The notice at the bottom of the viewport `view`, while pipelines compile
-pub(crate) fn show(app: &mut TextureCraftApp, ui: &Ui, view: Rect) {
-    let Some(notice) = app.shader_compile else { return };
+/// The notice at the bottom of the viewport `view` while pipelines compile (above bake mode's `bar` when given), and where it drew
+pub(crate) fn show(app: &mut TextureCraftApp, ui: &Ui, view: Rect, bar: Option<Rect>) -> Option<Rect> {
+    let notice = app.shader_compile?;
 
     app.ui.shader_compile_hint_shown |= notice.hint;
     ui.ctx().request_repaint_after(COMPILE_PROGRESS_INTERVAL);
     let tokens = Tokens::get(ui.ctx());
     let painter = ui.painter_at(view);
     let text = text(notice);
+
+    // The text keeps a padding inside the frame and the frame keeps one from each side of the view
     let wrap = (view.width() - 4.0 * PADDING).max(0.0);
     let galley = painter.layout_job(egui::text::LayoutJob::simple(text.clone(), egui::TextStyle::Small.resolve(ui.style()), tokens.text, wrap));
     let size = (galley.size() + vec2(2.0 * PADDING, 2.0 * PADDING)).min(view.size());
-    let frame = Rect::from_min_size(pos2(view.center().x - size.x * 0.5, (view.bottom() - BOTTOM_GAP - size.y).max(view.top())), size);
+    let bottom = bar.map_or(view.bottom(), |bar| bar.top().min(view.bottom())) - BOTTOM_GAP;
+    let frame = Rect::from_min_size(pos2(view.center().x - size.x * 0.5, (bottom - size.y).max(view.top())), size);
     let corner = tokens.cr();
     painter.rect_filled(frame, corner, tokens.panel);
     painter.rect_stroke(frame, corner, egui::Stroke::new(BORDER_WIDTH, tokens.separator), egui::StrokeKind::Inside);
@@ -86,6 +89,7 @@ pub(crate) fn show(app: &mut TextureCraftApp, ui: &Ui, view: Rect) {
     let announced = ui.interact(frame, notice_id(), egui::Sense::empty());
     announced.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
     ui.ctx().accesskit_node_builder(announced.id, |node| node.set_live(egui::accesskit::Live::Polite));
+    Some(frame)
 }
 
 #[cfg(test)]
@@ -148,5 +152,28 @@ mod tests {
 
         assert!(harness.query_by_label_contains("Compiling GPU shaders").is_none(), "the notice goes with the round");
         assert_eq!(inspect(&mut harness), serde_json::Value::Null);
+    }
+
+    /// In bake mode the notice stacks above the bake bar, which used to hide all but a sliver of it
+    #[test]
+    fn the_notice_sits_above_the_bake_bar() {
+        let _language = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let session = texturecraft_engine::sample_session(256, 64).unwrap();
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1600.0, 960.0))
+            .with_context_setup(crate::framework::install_headless)
+            .build_eframe(|context| TextureCraftApp::new(context, session));
+        let compiles = Arc::new(texturecraft_render::PipelineCompiles::default());
+        let mut link = crate::gpu::tests::link();
+        link.compiles = compiles.clone();
+        harness.state_mut().gpu = Some(link);
+        harness.state_mut().ui.mode = crate::state::Mode::Baking;
+        compiles.start();
+        harness.run_steps(2);
+
+        let notice = harness.get_by_label_contains("Compiling GPU shaders").rect();
+        let back = harness.get_by_role_and_label(egui::Role::Button, "Return to Painting Mode").rect();
+
+        assert!(notice.bottom() < back.top(), "the notice {notice:?} must sit above the bake bar's button {back:?}");
     }
 }

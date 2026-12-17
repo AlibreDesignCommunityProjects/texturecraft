@@ -175,9 +175,11 @@ pub fn enabled(app: &TextureCraftApp, id: &str) -> bool {
     if id == "ui.manipulator.toggle" {
         return app.session.project_open && app.ui.mode == Mode::Painting;
     }
+
     if id.starts_with("ui.manipulator.") {
         return crate::frame_gizmo::warp_toolbar::WarpTarget::of(app).is_some();
     }
+
     if id == "ui.soloTextureSet" {
         return app.session.project_open && app.session.doc.project.texture_sets.len() > 1;
     }
@@ -284,6 +286,7 @@ pub fn invoke(app: &mut TextureCraftApp, ctx: &egui::Context, id: &str) {
             app.run("display.set", serde_json::json!({"projectionGizmos": show}));
         }
         "ui.selectAllLayers" => crate::dock::request_select_all(app, ctx),
+
         // The viewport reads the resolved key for the duration of the hold
         "ui.pickLayer" | "ui.hold.stencil" | "ui.hold.clone" | "ui.hold.ignoreStencil" | "ui.hold.resume" => {}
         key if key.starts_with("ui.manipulator.") => app.ui.warp_toolbar.shortcut(key),
@@ -325,6 +328,7 @@ pub fn invoke(app: &mut TextureCraftApp, ctx: &egui::Context, id: &str) {
         "ui.layout.3d" => app.ui.layout = ViewLayout::Only3D,
         "ui.layout.2d" => app.ui.layout = ViewLayout::Only2D,
         "ui.layout.swap" => app.ui.swap_views = !app.ui.swap_views,
+        "ui.bake.highPolyCage" => app.ui.bake_visualization.toggle_hiding(),
         "ui.help.shortcuts" => {
             app.ui.windows.shortcuts = false;
             app.ui.windows.settings = true;

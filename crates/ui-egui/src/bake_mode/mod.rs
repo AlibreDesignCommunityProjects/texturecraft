@@ -23,11 +23,14 @@ pub use bake_paint_brush::BakePaintBrush;
 pub(crate) use bake_visualization_panel::bake_visualization_panel;
 pub use bake_visualization_toggles::BakeVisualizationToggles;
 mod controls;
+mod failed_maps_line;
+pub(crate) use failed_maps_line::failed_maps_line;
 mod map_settings;
 mod map_thumbnails;
 mod mesh_map_bakers;
 pub use map_thumbnails::MapThumbnails;
 mod row_click;
+mod set_list_bar;
 mod set_picker;
 mod set_picker_purpose;
 mod set_picker_row;
@@ -61,6 +64,9 @@ pub fn texture_sets(app: &mut TextureCraftApp, ui: &mut Ui) {
     let selection = BakeSetSelection::range(ui.ctx(), &app.session);
     let mut chosen = None;
     let mut buttons = Vec::with_capacity(count);
+
+    set_list_bar::set_list_bar(app, ui);
+
     egui::ScrollArea::vertical().id_salt("bake_texture_sets").auto_shrink([false; 2]).show(ui, |ui| {
         if let Some(range) = &selection
             && let Some(set) = app.session.doc.project.texture_sets.get(active)
@@ -320,7 +326,7 @@ fn edit_settings(
     let Some(before) = app.session.doc.project.texture_sets.get(set_index).map(|texture_set| texture_set.bake.clone()) else { return false };
 
     let range = BakeSetSelection::range(ui.ctx(), &app.session);
-    let mut edits = BakeSettingEdits::default();
+    let mut edits = BakeSettingEdits::new(&app.session);
     let mut settings = before.clone();
     let explicit = egui::ScrollArea::vertical()
         .id_salt(scroll_id)
@@ -368,7 +374,8 @@ fn run_settings(app: &mut TextureCraftApp, range: Option<&RangeInclusive<usize>>
 fn preview_control(app: &mut TextureCraftApp, ui: &mut Ui) {
     use texturecraft_engine::PreviewShow;
 
-    let Some(preview) = app.session.bake_preview.as_ref() else { return };
+    // With live preview off the bake leaves the view alone, so there is nothing to pick
+    let Some(preview) = app.session.bake_preview.as_ref().filter(|preview| !preview.keeps_view) else { return };
 
     let show = preview.show;
 
@@ -420,21 +427,27 @@ fn maps_to_bake(app: &TextureCraftApp, texture_sets: &[usize]) -> usize {
         .sum()
 }
 
-/// The bake bar's gap from the bottom of the 3D view, in points (the pre-bake warnings sit above it)
-pub(super) const BAKE_BAR_MARGIN: f32 = 16.0;
+/// The bake bar's gap from the bottom of the 3D view, in points (the notices about the bake stack above it)
+const BAKE_BAR_MARGIN: f32 = 16.0;
 
-pub(crate) fn bake_bar(app: &mut TextureCraftApp, ctx: &egui::Context, viewport: egui::Rect) {
+/// Width of the bake bar's progress bar, in points
+pub(crate) const BAKE_PROGRESS_WIDTH: f32 = 220.0;
+
+/// The bake bar at the bottom of the 3D view `viewport`; returns where it drew
+pub(crate) fn bake_bar(app: &mut TextureCraftApp, ctx: &egui::Context, viewport: egui::Rect) -> egui::Rect {
     egui::Area::new(egui::Id::unique("bake_bar"))
         .constrain_to(viewport)
         .anchor(egui::Align2::CENTER_BOTTOM, vec2(0.0, -BAKE_BAR_MARGIN))
         .default_width(0.0)
         .show(ctx, |ui| {
+            ui.set_max_width(viewport.width());
             if let Some(status) = app.bake_status() {
                 ui.vertical_centered(|ui| ui.label(egui::RichText::new(status).strong()));
             }
-            ui.horizontal(|ui| {
+
+            ui.horizontal_wrapped(|ui| {
                 if let Some(progress) = app.bake_progress() {
-                    ui.add(egui::ProgressBar::new(progress).desired_width(220.0).show_percentage());
+                    ui.add(egui::ProgressBar::new(progress).desired_width(BAKE_PROGRESS_WIDTH.min(viewport.width())).show_percentage());
                     if ui.button(tr("Cancel")).clicked() {
                         app.cancel_bake();
                     }
@@ -461,5 +474,7 @@ pub(crate) fn bake_bar(app: &mut TextureCraftApp, ctx: &egui::Context, viewport:
                     app.ui.mode = Mode::Painting;
                 }
             });
-        });
+        })
+        .response
+        .rect
 }

@@ -148,7 +148,7 @@ fn frame_target(s: &mut Session, target: FrameTarget) -> Result<Value> {
 }
 
 fn set_view(s: &mut Session, v: ViewMode) -> Result<Value> {
-    if s.bake_preview.is_some() {
+    if s.bake_preview_takes_view() {
         // During a bake the view follows the preview: a mesh map pins it, another mode comes back afterwards
         s.bake_preview_user_view(v);
     } else {

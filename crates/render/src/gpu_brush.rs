@@ -331,6 +331,7 @@ mod tests {
         }
 
         let uv = Arc::new(grid);
+
         // Clip at atlas seams even inside a GPU work tile
         for clip in [None, Some([0, 0, TILE - 3, height])] {
             let input = BrushInput {

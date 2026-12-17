@@ -96,24 +96,29 @@ impl Work {
     /// running); a frame to show when an intermediate pass finished.
     #[cfg(target_arch = "wasm32")]
     fn step_for(&mut self, budget_ms: f64) -> Option<FrameResult> {
-        let start = js_sys::Date::now();
-        let mut rows = 4;
+        // Start with a short slice so a slow pass can yield promptly
+        const INITIAL_ROWS: u32 = 4;
+        const GROWTH_BUDGET_FRACTION: f64 = 0.125;
+
+        let start_ms = js_sys::Date::now();
+        let mut rows = INITIAL_ROWS;
         while self.tracer.samples < self.max_samples {
-            let t = js_sys::Date::now();
+            let slice_start_ms = js_sys::Date::now();
             if self.tracer.pass_rows(&self.scene, &self.camera, &self.settings, rows) {
                 return (self.tracer.samples < self.max_samples).then(|| self.frame());
             }
 
             let now = js_sys::Date::now();
-            if now - start >= budget_ms {
+            if now - start_ms >= budget_ms {
                 break;
             }
 
             // Grow the slice while rows are cheap, staying inside the budget
-            if now - t < budget_ms / 8.0 {
+            if now - slice_start_ms < budget_ms * GROWTH_BUDGET_FRACTION {
                 rows *= 2;
             }
         }
+
         None
     }
 }
@@ -1110,6 +1115,7 @@ impl CallbackTrait for TraceCallback {
                 }
                 None => Err("the viewport renderer is missing".into()),
             };
+
             let samples = trace_state.tracer.samples();
             resources.insert(trace_state);
             render_result.map(|()| samples)
@@ -1119,6 +1125,7 @@ impl CallbackTrait for TraceCallback {
             Ok(samples) => status.samples = samples,
             Err(error) => status.error = Some((self.display.effects, error)),
         }
+
         Vec::new()
     }
 

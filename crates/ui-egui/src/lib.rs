@@ -30,6 +30,7 @@ pub mod bake_mode;
 mod bake_preset;
 pub mod bake_presets;
 mod bake_report;
+mod bake_running;
 mod bake_scene;
 pub mod baking_log;
 mod brush_pictures;
@@ -918,6 +919,11 @@ impl TextureCraftApp {
 
     /// Bake `sets`: only map `only` when given, else each set's checked maps
     pub fn start_bake_of(&mut self, sets: Vec<usize>, only: Option<texturecraft_engine::core::BakedMap>) {
+        if bake_running::exit_pending(self) {
+            self.toast(i18n::tr(bake_running::EXIT_PENDING), true);
+            return;
+        }
+
         if self.bake.is_some() || sets.is_empty() {
             return;
         }
@@ -933,7 +939,7 @@ impl TextureCraftApp {
         // Restore the previous view before the real bake takes it over
         self.live_preview.release(&mut self.session);
         id_color_pick::IdColorPick::end(self);
-        self.session.bake_preview_begin(orders);
+        self.session.bake_preview_begin_with(orders, !self.ui.prefs.live_preview_baking);
 
         let total = sets.len();
         match only {
@@ -1204,6 +1210,16 @@ impl TextureCraftApp {
 
     /// Cancel the bake and restore the view. Keep applied sets and any eligible maps from the running set.
     pub fn cancel_bake(&mut self) {
+        self.end_canceled_bake(true);
+    }
+
+    /// Cancel the bake before the project is quit or replaced: the running set's maps are dropped, not stored and shown for nothing
+    pub(crate) fn cancel_bake_for_leaving(&mut self) {
+        self.end_canceled_bake(false);
+    }
+
+    /// Cancel the bake and restore the view; with `keep`, store the running set's eligible maps as one undo step
+    fn end_canceled_bake(&mut self, keep: bool) {
         let Some(job) = self.bake.take() else { return };
 
         let mut discarded = None;
@@ -1213,7 +1229,7 @@ impl TextureCraftApp {
             running.progress.cancel();
             let set_index = running.set_index;
 
-            if job.mesh_id != self.session.mesh_id {
+            if job.mesh_id != self.session.mesh_id || !keep {
                 discarded = Some(set_index);
             } else {
                 // Collect every map the worker sent, including those the preview never took
@@ -1922,13 +1938,23 @@ pub fn local_cache_folder(pref: &str) -> std::path::PathBuf {
     default_cache_folder().join("previews")
 }
 
-/// Where large temporary files go (cooked material maps, MaterialCraft hand-offs): `work` in the
-/// chosen local cache directory, else in the app's default cache folder
+/// Where large temporary files go (cooked material maps, MaterialCraft hand-offs): `work` in the local cache directory or the default cache folder
 #[cfg(not(target_arch = "wasm32"))]
 pub fn work_cache_folder(pref: &str) -> std::path::PathBuf {
+    local_cache_root(pref).join("work")
+}
+
+/// Where Save preprocessed scene files keeps prepared high polys: `prepared` in the local cache directory or the default cache folder
+#[cfg(not(target_arch = "wasm32"))]
+pub fn prepared_cache_folder(pref: &str) -> std::path::PathBuf {
+    local_cache_root(pref).join("prepared")
+}
+
+/// The chosen local cache directory when it is absolute, else the app's default cache folder
+#[cfg(not(target_arch = "wasm32"))]
+fn local_cache_root(pref: &str) -> std::path::PathBuf {
     let chosen = std::path::Path::new(pref.trim());
-    let cache = if chosen.is_absolute() { chosen.to_path_buf() } else { default_cache_folder() };
-    cache.join("work")
+    if chosen.is_absolute() { chosen.to_path_buf() } else { default_cache_folder() }
 }
 
 /// Where compiled GPU pipelines are kept between runs (Vulkan), one file per GPU, driver and app version.

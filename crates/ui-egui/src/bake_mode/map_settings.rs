@@ -17,6 +17,15 @@ const MAX_SECONDARY_RAYS: u32 = 256;
 /// Smallest distance, radius or divisor a slider offers: the bake settings command's lower limit
 const SHORTEST_DISTANCE: f32 = 0.00001;
 
+/// Largest Min Occluder Distance a slider offers (the bake settings command's limit)
+const MAX_MIN_OCCLUDER_DISTANCE: f32 = 1.0;
+
+/// Widest ray spread a slider offers, in degrees: a hemisphere
+const MAX_SPREAD_DEGREES: f32 = 180.0;
+
+/// Mesh curvature's value bounds a slider offers, plus or minus (the bake settings command's limit)
+const CURVATURE_VALUE_BOUND: f32 = 10.0;
+
 /// Whether `map` has parameters (and so a Restore Defaults)
 pub(super) fn has_parameters(map: BakedMap) -> bool {
     !matches!(map, BakedMap::Normal | BakedMap::WorldNormal | BakedMap::Opacity)
@@ -92,22 +101,22 @@ fn id(sheet: &mut PropertySheet<'_>, settings: &mut IdSettings, fields: &mut Bak
 
 fn rays(sheet: &mut PropertySheet<'_>, settings: &mut RaySettings, fields: &mut BakeFields<'_>) {
     fields.integer(sheet, "rays.rays", tr("Secondary Rays"), &mut settings.rays, 1..=MAX_SECONDARY_RAYS);
-    fields.number(sheet, "rays.min_distance", tr("Min Occluder Distance"), &mut settings.min_distance, SHORTEST_DISTANCE..=1.0, 5);
+    fields.number(sheet, "rays.min_distance", tr("Min Occluder Distance"), &mut settings.min_distance, SHORTEST_DISTANCE..=MAX_MIN_OCCLUDER_DISTANCE, 5);
     fields.number(
         sheet,
         "rays.max_distance",
         tr("Max Occluder Distance"),
         &mut settings.max_distance,
-        SHORTEST_DISTANCE..=if settings.relative_to_bounding_box { 1.0 } else { 10.0 },
+        SHORTEST_DISTANCE..=fields.distance_limits().occluder(settings.relative_to_bounding_box),
         5,
     );
     if fields.check(sheet, "rays.relative_to_bounding_box", tr("Relative to Bounding Box"), &mut settings.relative_to_bounding_box)
         && settings.relative_to_bounding_box
         && !fields.edits_range()
     {
-        settings.max_distance = settings.max_distance.min(1.0);
+        settings.max_distance = settings.max_distance.min(fields.distance_limits().occluder(true));
     }
-    fields.number(sheet, "rays.spread", tr("Spread Angle"), &mut settings.spread, 0.0..=180.0, 0);
+    fields.number(sheet, "rays.spread", tr("Spread Angle"), &mut settings.spread, 0.0..=MAX_SPREAD_DEGREES, 0);
     fields.choice(
         sheet,
         "rays.distribution",
@@ -177,20 +186,15 @@ fn curvature(sheet: &mut PropertySheet<'_>, settings: &mut CurvatureSettings, fi
                 "mesh.sampling_radius",
                 tr("Sampling Radius"),
                 &mut mesh.sampling_radius,
-                SHORTEST_DISTANCE..=if mesh.relative_to_bounding_box { 10.0 } else { 1.0 },
+                SHORTEST_DISTANCE..=fields.distance_limits().sampling_radius(mesh.relative_to_bounding_box),
                 5,
             );
-            if fields.check(sheet, "mesh.relative_to_bounding_box", tr("Relative to Bounding Box"), &mut mesh.relative_to_bounding_box)
-                && !mesh.relative_to_bounding_box
-                && !fields.edits_range()
-            {
-                mesh.sampling_radius = mesh.sampling_radius.min(1.0);
-            }
+            fields.check(sheet, "mesh.relative_to_bounding_box", tr("Relative to Bounding Box"), &mut mesh.relative_to_bounding_box);
             occlusion(sheet, tr("Self Intersection"), &mut mesh.self_intersection, fields, "mesh.self_intersection");
             fields.check(sheet, "mesh.auto_tonemapping", tr("Auto Tonemapping (per UV Tile)"), &mut mesh.auto_tonemapping);
             dependent(sheet, !mesh.auto_tonemapping, |sheet| {
-                fields.number(sheet, "mesh.value_min", tr("Value Bounds Min"), &mut mesh.value_min, -10.0..=10.0, 2);
-                fields.number(sheet, "mesh.value_max", tr("Value Bounds Max"), &mut mesh.value_max, -10.0..=10.0, 2);
+                fields.number(sheet, "mesh.value_min", tr("Value Bounds Min"), &mut mesh.value_min, -CURVATURE_VALUE_BOUND..=CURVATURE_VALUE_BOUND, 2);
+                fields.number(sheet, "mesh.value_max", tr("Value Bounds Max"), &mut mesh.value_max, -CURVATURE_VALUE_BOUND..=CURVATURE_VALUE_BOUND, 2);
             });
         }
     }

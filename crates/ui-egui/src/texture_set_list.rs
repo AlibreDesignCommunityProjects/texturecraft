@@ -178,8 +178,8 @@ pub(crate) fn take_keys(ctx: &egui::Context, rename: bool, menu: bool) {
     }
 }
 
-/// Visibility menu and solo at the left, the descriptions menu at the right
-fn toolbar(app: &mut TextureCraftApp, ui: &mut Ui, state: &mut ListState, rows: &[SetRow], active: usize, tokens: &Tokens) {
+/// The list bar both modes share: the visibility menu and solo at the left; returns where the bar's right-hand menu goes
+pub(crate) fn visibility_bar(app: &mut TextureCraftApp, ui: &mut Ui, visible: &[bool], active: usize, tokens: &Tokens) -> Rect {
     let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), BAR_HEIGHT), Sense::hover());
     let visibility = Rect::from_min_size(pos2(bar.left() + BAR_PADDING, bar.center().y - MENU_BUTTON.y * 0.5), MENU_BUTTON);
     let items = || {
@@ -202,13 +202,20 @@ fn toolbar(app: &mut TextureCraftApp, ui: &mut Ui, state: &mut ListState, rows: 
     }
 
     let solo_rect = Rect::from_min_size(pos2(visibility.right() + SOLO_GAP, bar.center().y - SOLO_SIZE * 0.5), vec2(SOLO_SIZE, SOLO_SIZE));
-    let solo = rows.len() > 1 && rows.iter().enumerate().all(|(index, row)| row.visible == (index == active));
+    let solo = visible.len() > 1 && visible.iter().enumerate().all(|(index, shown)| *shown == (index == active));
     if glyph_button(ui, "ts_solo", solo_rect, ic::NUMBER_CIRCLE_ONE, tr("Show only the selected texture set"), solo, tokens).clicked() {
         app.run("textureSet.visibility", json!({ "mode": "solo" }));
     }
 
+    Rect::from_min_size(pos2(bar.right() - BAR_PADDING - MENU_BUTTON.x, bar.center().y - MENU_BUTTON.y * 0.5), MENU_BUTTON)
+}
+
+/// Visibility menu and solo at the left, the descriptions menu at the right
+fn toolbar(app: &mut TextureCraftApp, ui: &mut Ui, state: &mut ListState, rows: &[SetRow], active: usize, tokens: &Tokens) {
+    let visible: Vec<bool> = rows.iter().map(|row| row.visible).collect();
+    let menu = visibility_bar(app, ui, &visible, active, tokens);
+
     // The descriptions choice is the list's own look, so it stays in the UI
-    let menu = Rect::from_min_size(pos2(bar.right() - BAR_PADDING - MENU_BUTTON.x, bar.center().y - MENU_BUTTON.y * 0.5), MENU_BUTTON);
     let modes = [
         (DescriptionMode::HideEmpty, "Hide Empty Descriptions"),
         (DescriptionMode::ShowAll, "Show All Descriptions"),

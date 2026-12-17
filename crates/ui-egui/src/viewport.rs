@@ -104,6 +104,7 @@ pub fn central(app: &mut TextureCraftApp, ui: &mut Ui) {
             }
         });
     app.ui.bake_paint_brush.on = bake_painting;
+    app.ui.bake_visualization.follow_bake_painting(bake_painting);
 
     app.shader_compile = crate::shader_compile_notice::current(app);
 
@@ -146,6 +147,7 @@ pub fn central(app: &mut TextureCraftApp, ui: &mut Ui) {
     } else {
         None
     };
+
     finish_unavailable_tool_gestures(app, pending_2d_endpoint);
     crate::id_color_pick::IdColorPick::end_when_stale(app);
     let tokens = Tokens::get(ui.ctx());
@@ -154,8 +156,12 @@ pub fn central(app: &mut TextureCraftApp, ui: &mut Ui) {
     let full = ui.available_rect_before_wrap();
     path_keys(app, ui);
 
-    // Skew painting needs the 2D view alongside the 3D Bake preview
-    let layout = if mode == crate::state::Mode::Painting || bake_painting { app.ui.layout } else { ViewLayout::Only3D };
+    // Keep both views available for skew painting in Baking mode
+    let layout = if mode == crate::state::Mode::Rendering { ViewLayout::Only3D } else { app.ui.layout };
+
+    // Keep the bake controls in the 3D pane when it can fit the progress bar
+    let mut bake_area = full;
+
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(gpu) = app.gpu.as_mut() {
         gpu.view_layout = layout;
@@ -179,6 +185,10 @@ pub fn central(app: &mut TextureCraftApp, ui: &mut Ui) {
             sync.uv_size = Some(frame_size_in_pixels(ui, rect_2d));
             let clip = ui.clip_rect();
             ui.set_clip_rect(rect_3d.intersect(clip));
+            if rect_3d.width() >= crate::bake_mode::BAKE_PROGRESS_WIDTH {
+                bake_area = rect_3d;
+            }
+
             view_3d(app, ui, rect_3d, &mut sync);
             ui.set_clip_rect(rect_2d.intersect(clip));
             view_2d(app, ui, rect_2d, &mut sync);
@@ -190,7 +200,10 @@ pub fn central(app: &mut TextureCraftApp, ui: &mut Ui) {
     }
 
     sync.finish(app, ui, aux_view);
-    crate::shader_compile_notice::show(app, ui, full);
+
+    // The bake bar anchors the notices and warnings above it
+    let bake_bar = (mode == crate::state::Mode::Baking).then(|| crate::bake_mode::bake_bar(app, ui.ctx(), bake_area));
+    let notice = crate::shader_compile_notice::show(app, ui, bake_bar.map_or(full, |_| bake_area), bake_bar);
     crate::layer_pick_list::show(app, ui.ctx());
 
     if mode == crate::state::Mode::Rendering {
@@ -198,9 +211,10 @@ pub fn central(app: &mut TextureCraftApp, ui: &mut Ui) {
     } else if app.render.is_active() {
         crate::render_mode::stop(app);
     }
-    if mode == crate::state::Mode::Baking {
-        crate::bake_mode::bake_bar(app, ui.ctx(), full);
-        crate::bake_mode::bake_warnings(app, ui.ctx(), full);
+    if let Some(bar) = bake_bar {
+        let below = notice.unwrap_or(bar);
+        let failed = crate::bake_mode::failed_maps_line(app, ui.ctx(), bake_area, below);
+        crate::bake_mode::bake_warnings(app, ui.ctx(), bake_area, failed.unwrap_or(below));
     }
 
     // Keep drawing until the 3D view finishes accumulating anti-aliasing samples
@@ -384,12 +398,13 @@ fn split_divider_grab(ui: &Ui, full: Rect, divider_x: f32) {
     ui.interact(zone, split_divider_id(ui), Sense::drag()).on_hover_and_drag_cursor(egui::CursorIcon::ResizeHorizontal);
 }
 
-/// The shader's view modes (`Shade::view_mode`): the material, one channel, the aux texture (mesh map, mask or quick mask), the UV checker, the combined normal
+/// The shader's view modes (`Shade::view_mode`): the material, one channel, the aux texture (mesh map, mask or quick mask), the UV checker, the combined normal, flat grey (2D only)
 const VIEW_MODE_MATERIAL: u32 = 0;
 const VIEW_MODE_CHANNEL: u32 = 1;
 const VIEW_MODE_AUX_TEXTURE: u32 = 2;
 const VIEW_MODE_UV_CHECKER: u32 = 3;
 const VIEW_MODE_NORMAL_HEIGHT_MESH: u32 = 4;
+const VIEW_MODE_UV_NEUTRAL: u32 = 5;
 
 /// Whether the views draw the mesh wireframe (the 3D edges and the 2D UV edges follow the one switch)
 fn wireframe_shown(ui: &crate::state::UiState, polygon_fill_tool: bool) -> bool {
@@ -436,6 +451,25 @@ fn shade_for_view(app: &TextureCraftApp, texture_set_index: Option<usize>) -> Sh
         wireframe_opacity: if app.ui.mesh_wireframe { app.ui.wireframe_opacity / 100.0 } else { POLYGON_FILL_WIREFRAME_OPACITY },
         ..Shade::from_project(&app.session.doc.project)
     }
+}
+
+/// The 2D view's shading: with Bake mode's Neutral Material picked, flat grey under the UV edges, as the 3D view shows no painted material
+fn shade_2d(app: &TextureCraftApp) -> Shade {
+    let mut shade = shade(app);
+    if neutral_shown(app) {
+        shade.view_mode = VIEW_MODE_UV_NEUTRAL;
+        shade.wireframe = true;
+    }
+
+    shade
+}
+
+/// Whether Bake mode's view list has Neutral Material picked
+pub(crate) fn neutral_shown(app: &TextureCraftApp) -> bool {
+    app.ui.mode == crate::state::Mode::Baking
+        && app.session.view == ViewMode::Material
+        && app.ui.bake_visualization.neutral_shown
+        && !app.session.bake_preview_takes_view()
 }
 
 /// The texture set a shelf material or image dragged over the 3D view `response` would drop on, its edges drawn in the accent color
@@ -614,11 +648,17 @@ fn frame_size_in_pixels(ui: &Ui, rect: Rect) -> [u32; 2] {
 
 #[cfg(test)]
 const TEST_SCENE_SET_HOVER: &str = "scene_frame_set_hover";
+#[cfg(test)]
+const TEST_UV_VIEW_MODE: &str = "uv_frame_view_mode";
 
 fn add_callback(app: &mut TextureCraftApp, ui: &Ui, rect: Rect, mut frame: Frame, sync: &mut PendingSync) {
     #[cfg(test)]
     if frame.view_id == VIEW_3D {
         ui.data_mut(|data| data.insert_temp(egui::Id::unique(TEST_SCENE_SET_HOVER), frame.shade.set_hover.map(|highlight| highlight.set)));
+    }
+    #[cfg(test)]
+    if frame.view_id == VIEW_2D {
+        ui.data_mut(|data| data.insert_temp(egui::Id::unique(TEST_UV_VIEW_MODE), (frame.shade.view_mode, frame.shade.wireframe)));
     }
 
     let tokens = Tokens::get(ui.ctx());
@@ -655,13 +695,13 @@ fn add_callback(app: &mut TextureCraftApp, ui: &Ui, rect: Rect, mut frame: Frame
 const NO_GPU_TEXT_SIZE: f32 = 14.0;
 
 /// Width of the camera and view pickers centred at the top of a view
-const VIEW_HEADER_WIDTH: f32 = 300.0;
+pub(crate) const VIEW_HEADER_WIDTH: f32 = 300.0;
 
 /// Height of the view pickers' row
-const VIEW_HEADER_HEIGHT: f32 = 22.0;
+pub(crate) const VIEW_HEADER_HEIGHT: f32 = 22.0;
 
 /// Gap between the view's top edge and its pickers
-const VIEW_HEADER_TOP_GAP: f32 = 8.0;
+pub(crate) const VIEW_HEADER_TOP_GAP: f32 = 8.0;
 
 /// Width of each of the two pickers
 const VIEW_PICKER_WIDTH: f32 = 130.0;
@@ -1397,7 +1437,7 @@ const QUICK_MASK_NOTICE_COLOR: Color32 = Color32::from_rgb(0xe8, 0x6a, 0x6a);
 /// What bake mode's 3D view draws besides the low poly (nothing in the other modes)
 fn bake_visualization(app: &TextureCraftApp) -> Option<texturecraft_render::BakeVisualization> {
     // Setup meshes can cover the low-poly map preview; keep the switches for when setup resumes
-    if app.ui.mode != crate::state::Mode::Baking || app.session.bake_preview_active() {
+    if app.ui.mode != crate::state::Mode::Baking || app.session.bake_preview_takes_view() {
         return None;
     }
 
@@ -2426,7 +2466,7 @@ fn framed_tile_view(set: &texturecraft_engine::core::TextureSet, size: egui::Vec
     (zoom, [-(center.0 * 2.0 - 1.0) * scale_x, -(1.0 - center.1 * 2.0) * scale_y])
 }
 
-/// The 2D (UV) view: navigation, painting in texture coordinates and the overlays drawn over the texture.
+/// The 2D (UV) view: navigation, painting in texture coordinates and the overlays drawn over the texture
 fn view_2d(app: &mut TextureCraftApp, ui: &mut Ui, rect: Rect, sync: &mut PendingSync) {
     let tokens = Tokens::get(ui.ctx());
     let response = view_widget(ui, rect, view_2d_id(), Sense::click_and_drag());
@@ -2600,7 +2640,7 @@ fn view_2d(app: &mut TextureCraftApp, ui: &mut Ui, rect: Rect, sync: &mut Pendin
         size: frame_size_in_pixels(ui, rect),
         kind: ViewKind::Uv { ts: texture_set_index, zoom: app.ui.uv_zoom, pan: app.ui.uv_pan, rotation: app.ui.uv_rotation },
         camera: app.session.camera,
-        shade: shade(app),
+        shade: shade_2d(app),
         visible: app.session.doc.project.texture_sets.iter().map(|texture_set| texture_set.visible).collect(),
         overlay: Vec::new(),
     };
@@ -3562,5 +3602,41 @@ mod tests {
         let (after, lit) = (revisions(&session), session.ts());
         let changed: Vec<usize> = before.iter().zip(&after).enumerate().filter(|(_, (before, after))| before != after).map(|(set, _)| set).collect();
         assert_eq!(changed, [lit], "{before:?} {after:?}");
+    }
+
+    #[test]
+    fn the_baking_2d_view_shows_the_picked_map_or_flat_grey_for_the_neutral_material() {
+        use crate::state::Mode;
+        use egui_kittest::Harness;
+
+        // App creation and frames both set the shared UI language
+        let _language_guard = crate::i18n::TEST_LANGUAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+
+        let session = Session::new_project("Baking 2D", texturecraft_engine::geom::primitives::material_ball(), "builtin:material_ball", None, 128).unwrap();
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1600.0, 1000.0))
+            .with_context_setup(crate::framework::install_headless)
+            .build_eframe(|context| TextureCraftApp::new(context, session));
+        harness.state_mut().ui.mode = Mode::Baking;
+        harness.state_mut().ui.layout = ViewLayout::Split;
+        harness.state_mut().ui.bake_visualization.neutral_shown = true;
+        harness.run_steps(4);
+        let uv_frame = |harness: &Harness<'_, TextureCraftApp>| {
+            harness.ctx.data(|data| data.get_temp::<(u32, bool)>(egui::Id::unique(TEST_UV_VIEW_MODE))).expect("the 2D view submitted a frame")
+        };
+        assert_eq!(uv_frame(&harness), (VIEW_MODE_UV_NEUTRAL, true), "flat grey under the UV edges");
+
+        harness.state_mut().session.view = ViewMode::MeshMap(texturecraft_engine::core::BakedMap::AmbientOcclusion);
+        harness.run_steps(3);
+        assert_eq!(uv_frame(&harness).0, VIEW_MODE_AUX_TEXTURE, "a picked map shows in the 2D view too");
+
+        let app = harness.state_mut();
+        app.session.view = ViewMode::Material;
+        app.session.bake_preview_begin_with(Vec::new(), true);
+        assert_eq!(shade_2d(app).view_mode, VIEW_MODE_UV_NEUTRAL, "a bake that leaves the view alone keeps the setup material");
+
+        app.session.bake_preview_begin(Vec::new());
+        texturecraft_engine::execute(&mut app.session, "bake.preview", &serde_json::json!({"show": "material"})).unwrap();
+        assert_eq!(shade_2d(app).view_mode, VIEW_MODE_MATERIAL, "the live preview's Material choice takes over the 2D view");
     }
 }
