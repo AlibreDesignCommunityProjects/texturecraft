@@ -222,6 +222,35 @@ fn effect_fill(s: &Session, effect: u64) -> texturecraft_engine::core::Fill {
 }
 
 #[test]
+fn fill_channel_controls_enable_the_targets_channels_and_skip_noops() {
+    let mut s = session();
+    let id = layer(execute(&mut s, "layer.add.fill", &json!({"roughness": 0.2})).unwrap());
+    let effect = execute(&mut s, "effect.add.fill", &json!({"target": "content", "roughness": 0.7})).unwrap()["effect"].as_u64().unwrap();
+    let all = s.doc.project.texture_sets[0].channel_list();
+    for target in [json!({"layer": id}), json!({"effect": effect})] {
+        let mut solo = target.clone();
+        solo["channel"] = json!("roughness");
+        solo["solo"] = json!(true);
+        execute(&mut s, "layer.fill.set", &solo).unwrap();
+        let before = s.history_labels().len();
+        let saved = effect_fill(&s, effect);
+        execute(&mut s, "layer.fill.enableAll", &target).unwrap();
+        if target.get("layer").is_some() {
+            assert!(all.iter().all(|ch| channels(&s, id).contains(ch)));
+        } else {
+            let enabled = effect_fill(&s, effect);
+            assert!(all.iter().all(|ch| enabled.sources.contains_key(ch)));
+            assert_eq!(enabled.source(Channel::Roughness), saved.source(Channel::Roughness));
+        }
+        execute(&mut s, "layer.fill.enableAll", &target).unwrap();
+        assert_eq!(s.history_labels().len(), before + 1);
+        execute(&mut s, "edit.undo", &Value::Null).unwrap();
+        assert_eq!(channels(&s, id), vec![Channel::Roughness]);
+        assert_eq!(effect_fill(&s, effect), saved);
+    }
+}
+
+#[test]
 fn clearing_a_content_fill_effects_material_lays_its_channels_defaults() {
     let mut s = crate::filter_support::facing_session();
     execute(&mut s, "layer.add.fill", &json!({"roughness": 0.2})).unwrap();

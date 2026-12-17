@@ -73,8 +73,12 @@ pub(crate) fn material_section(app: &mut TextureCraftApp, sheet: &mut PropertySh
     if let Some((index, solo)) = sheet.channel_pills(&names, &enabled)
         && let Some(channel) = channels.get(index)
     {
-        let enable = solo || !enabled.get(index).copied().unwrap_or(false);
-        app.run("layer.fill.set", with(base, json!({"channel": channel.id(), "enabled": enable, "solo": solo})));
+        let active = enabled[index];
+        if solo && active && enabled.iter().filter(|&&on| on).count() == 1 && solo_in_owner(&app.session, base, on, *channel) {
+            app.run("layer.fill.enableAll", base.clone());
+        } else {
+            app.run("layer.fill.set", with(base, json!({"channel": channel.id(), "enabled": solo || !active, "solo": solo})));
+        }
     }
 
     let tokens = Tokens::get(sheet.ui.ctx());
@@ -119,6 +123,17 @@ pub(crate) fn material_section(app: &mut TextureCraftApp, sheet: &mut PropertySh
             }
         }
     }
+}
+
+/// A content effect edited through an instance can write channels missing from the displayed set.
+/// Only offer the return from solo when the same channel is alone in the effect's own set.
+fn solo_in_owner(session: &Session, base: &Value, on: &[Channel], channel: Channel) -> bool {
+    let Some(effect) = fill_key(base).1 else { return true };
+    let project = &session.doc.project;
+    let Some((owner, _)) = project.effect(LayerId(effect)) else { return false };
+    let Some((set, ..)) = project.locate(owner) else { return false };
+
+    project.texture_set(set).is_ok_and(|set| on.iter().copied().filter(|&ch| set.has_channel(ch)).eq([channel]))
 }
 
 /// Whether a linked material's settings can change here: a change cooks it again, which needs the MaterialCraft CLI the browser has not got (it shows them as they were cooked)
@@ -275,21 +290,25 @@ pub(crate) fn source_card(
                 }
             }
         }
-        Source::Anchor { anchor, channel, .. } if slot_of == SourceSlot::Grayscale && !crate::dock::anchor_in_mask(app, anchor) => {
-            anchor_channel_row(app, sheet, base, reader, channel);
+        Source::Anchor { anchor, channel, .. } if !crate::dock::anchor_in_mask(app, anchor) && app.session.doc.project.effect(anchor).is_some() => {
+            if let Some(picked) = anchor_channel_row(app, sheet, reader, channel) {
+                if slot_of == SourceSlot::Grayscale {
+                    app.run("effect.set", with(base, json!({"anchorChannel": picked.id()})));
+                } else {
+                    app.run("layer.fill.set", set(json!({"anchor": anchor.0, "anchorChannel": picked.id()})));
+                }
+            }
         }
         Source::Image { .. } | Source::ImageTiles { .. } | Source::Anchor { .. } => {}
     }
     sheet.close_card();
 }
 
-/// The channel a mask fill reads from a content anchor point as gray (a mask anchor point reads its mask's one gray)
-fn anchor_channel_row(app: &mut TextureCraftApp, sheet: &mut PropertySheet<'_>, base: &Value, reader: LayerId, channel: Channel) {
+/// A content anchor records several channels. A mask anchor has only one gray value
+fn anchor_channel_row(app: &TextureCraftApp, sheet: &mut PropertySheet<'_>, reader: LayerId, channel: Channel) -> Option<Channel> {
     let project = &app.session.doc.project;
     let channels = project.locate(reader).and_then(|(set, _, _)| project.texture_set(set).ok()).map(|set| set.channel_list()).unwrap_or_default();
-    if let (Some(picked), _) = sheet.dropdown(tr("Channel"), channel, &channels, |option| tr(option.label()).to_string(), None) {
-        app.run("effect.set", with(base, json!({"anchorChannel": picked.id()})));
-    }
+    sheet.dropdown(tr("Channel"), channel, &channels, |option| tr(option.label()).to_string(), None).0
 }
 
 /// Runs the fill command `choice` asks for on the slot (Import opens the import dialog)
