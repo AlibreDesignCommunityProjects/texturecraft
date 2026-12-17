@@ -701,15 +701,44 @@ pub fn shortcuts(app: &mut TextureCraftApp, ctx: &egui::Context) {
     }
     crate::texture_set_list::take_keys(ctx, set_list_keys.0, set_list_keys.1);
 
-    for id in &commands_to_invoke {
-        run_shortcut(app, ctx, id);
+    for (id, view) in commands_to_invoke {
+        run_local_shortcut(app, ctx, &id, view);
+    }
+}
+
+/// A click frames the pressed canvas. A local key uses the hovered canvas
+fn run_local_shortcut(app: &mut TextureCraftApp, ctx: &egui::Context, id: &str, clicked: Option<egui::Id>) {
+    if id != "viewport.frame" {
+        return run_shortcut(app, ctx, id);
+    }
+
+    // An earlier shortcut may have changed the mode or layout since these views were drawn
+    let uv_visible = app.ui.layout != ViewLayout::Only3D && (app.ui.mode == Mode::Painting || crate::viewport::bake_painting(app));
+    let targets = |id| match clicked {
+        Some(view) => view == id,
+        None => ctx.read_response(id).is_some_and(|view| view.enabled() && view.contains_pointer()),
+    };
+    let target_uv = targets(crate::viewport::view_2d_id());
+    let target_model = targets(crate::viewport::view_3d_id());
+    if uv_visible && (target_uv || (target_model && app.ui.layout == ViewLayout::Only2D)) {
+        if enabled(app, id) {
+            app.uv_view_reset = true;
+        }
+    } else {
+        // Preserve earlier UV requests over 3D. A shortcut outside the canvases still frames both
+        let camera_only = target_uv || target_model;
+        let pending = app.uv_view_reset;
+        invoke(app, ctx, id);
+        if camera_only {
+            app.uv_view_reset = pending;
+        }
     }
 }
 
 /// A viewport click that ended a text edit should run without dispatching any keys typed into the field
 pub(crate) fn after_edit(app: &mut TextureCraftApp, ctx: &egui::Context) {
-    for id in app.bindings.take_editing_clicks() {
-        run_shortcut(app, ctx, id);
+    for (id, view) in app.bindings.take_editing_clicks() {
+        run_local_shortcut(app, ctx, id, Some(view));
         ctx.request_repaint();
     }
 }
