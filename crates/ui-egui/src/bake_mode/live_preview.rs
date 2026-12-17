@@ -311,6 +311,42 @@ fn preview_pool() -> Option<std::sync::Arc<rayon::ThreadPool>> {
 mod tests {
     use super::*;
 
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_slider_change_keeps_the_in_flight_drag_bake_and_marks_a_waiting_update() {
+        let session = texturecraft_engine::sample_session(256, 64).unwrap();
+        let mut harness = egui_kittest::Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .build_eframe(|context| TextureCraftApp::new(context, session));
+        let app = harness.state_mut();
+        let ctx = egui::Context::default();
+        let target = LivePreviewTarget { set: 0, map: BakedMap::AmbientOcclusion };
+        let progress = Arc::new(Progress::new());
+        // Keep the receiver open but incomplete, whatever the scheduler or machine speed
+        let (sender, receiver) = std::sync::mpsc::channel();
+        app.live_preview.shown = Some(target);
+        app.live_preview.running = Some(RunningPreview {
+            target,
+            size: BakeResolution::R64,
+            started: 0.0,
+            dragging: true,
+            pending: Arc::new(Mutex::new(None)),
+            progress: progress.clone(),
+            receiver,
+        });
+
+        for _ in 0..3 {
+            slider_dragged(app, &ctx);
+            let running = app.live_preview.running.as_ref().expect("the active drag bake is still present");
+            assert!(Arc::ptr_eq(&running.progress, &progress), "a new slider value must not replace the unfinished bake");
+            assert!(matches!(running.receiver.try_recv(), Err(TryRecvError::Empty)));
+            assert!(app.live_preview.drag_waiting, "the newest value is queued");
+            assert!(app.live_preview.refine_on_release);
+        }
+
+        drop(sender);
+    }
+
     #[test]
     fn the_drag_size_steps_up_while_fast_down_while_slow_and_never_past_the_chosen_size() {
         let mut preview = LivePreview::default();
