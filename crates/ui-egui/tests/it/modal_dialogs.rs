@@ -387,6 +387,7 @@ fn a_file_drop_cannot_replace_a_project_while_configuration_holds_its_draft() {
 
     h.input_mut().dropped_files.push(dropped);
     h.run_steps(2);
+    super::project_loading::settle(&mut h);
 
     assert_eq!(project_name(&h), "Replacement", "the modeless updater leaves file drops available");
 }

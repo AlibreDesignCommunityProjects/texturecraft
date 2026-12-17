@@ -40,7 +40,7 @@ pub(crate) struct AutosaveRecovery {
     page: usize,
     /// The row whose safest answer should take keyboard focus on the next frame
     focus_row: Option<usize>,
-    /// The copy being opened: the dialog says so for a frame before the app stops to read it
+    /// The copy about to load: the dialog announces it before starting the worker
     opening: Option<RecoveryOpening>,
     /// The name of the saved project whose historical copies are listed
     opened_project: Option<String>,
@@ -512,7 +512,7 @@ fn answer(app: &mut TextureCraftApp, request: RecoveryRequest) {
     let Some(copy) = recovery.copies.get(index).cloned() else { return };
 
     if matches!(request, RecoveryRequest::Recover(_)) {
-        // Opening a project stops the app until it is read, so the dialog says what is happening first
+        // Announce the recovery before asking to save or starting the load
         let name = project_stem(&copy.name).to_owned();
         recovery.opening = Some(RecoveryOpening { path: copy.path, announced: false });
         app.toast(trf("Recovering {name}...", &[("name", &name)]), false);

@@ -592,6 +592,32 @@ pub fn status_bar(app: &mut TextureCraftApp, ui: &mut egui::Ui) {
         .frame(egui::Frame::NONE.fill(tk.chrome).inner_margin(egui::Margin::symmetric(10, 0)))
         .show(ui, |ui| {
             ui.horizontal_centered(|ui| {
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(job) = &mut app.load_job {
+                    let progress = ui.add(
+                        egui::ProgressBar::new(0.0)
+                            .animate(true)
+                            .desired_width(PROGRESS_WIDTH_PT)
+                            .desired_height(PROGRESS_HEIGHT_PT)
+                            .text(RichText::new(job.label()).size(PROGRESS_TEXT_SIZE_PT)),
+                    );
+                    ui.ctx().accesskit_node_builder(progress.id, |node| {
+                        node.clear_numeric_value();
+                        node.set_live(egui::accesskit::Live::Polite);
+                    });
+
+                    let cancel = ui.button(tr("Cancel"));
+                    if cancel.enabled() && !job.cancel_focus_requested {
+                        cancel.request_focus();
+                        job.cancel_focus_requested = true;
+                    }
+                    if cancel.clicked() {
+                        app.cancel_load();
+                        ui.ctx().request_repaint();
+                    }
+                    return;
+                }
+
                 if app.session.project_open {
                     let (label, reason) = app.gpu.as_ref().map_or((n_("Layers: CPU"), n_("The GPU renderer is unavailable.")), |gpu| gpu.compositor_status());
                     let reason = tr(reason);

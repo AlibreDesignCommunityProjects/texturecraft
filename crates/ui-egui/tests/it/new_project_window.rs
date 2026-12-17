@@ -70,6 +70,7 @@ fn create_keeps_the_mesh_buffer_for_retry_and_drops_it_after_success() {
 
     h.get_by_role_and_label(Role::Button, "Create").click();
     h.run_steps(3);
+    crate::project_loading::settle(&mut h);
 
     assert!(h.state().ui.windows.new_project);
     assert!(buffer.upgrade().is_some());
@@ -83,16 +84,19 @@ fn create_keeps_the_mesh_buffer_for_retry_and_drops_it_after_success() {
     assert!(h.state().pbr_import.is_some());
     h.get_by_role_and_label(Role::Button, "Create").click();
     h.run_steps(3);
+    crate::project_loading::settle(&mut h);
 
     assert!(h.state().ui.windows.new_project, "the retry waits while the PBR import is open");
     assert!(buffer.upgrade().is_some());
     let cancel = h.query_all_by_label("Cancel").find(|button| !button.accesskit_node().is_disabled()).expect("the PBR dialog can be canceled");
     cancel.click();
     h.run_steps(3);
+    crate::project_loading::settle(&mut h);
     assert!(h.state().pbr_import.is_none());
 
     h.get_by_role_and_label(Role::Button, "Create").click();
     h.run_steps(3);
+    crate::project_loading::settle(&mut h);
 
     assert!(!h.state().ui.windows.new_project);
     assert!(buffer.upgrade().is_none());
@@ -158,6 +162,37 @@ fn create_waits_for_a_mesh_file() {
 
     assert!(!disabled(&h, Role::Button, "Create"));
     assert!(h.query_by_label("tiles.obj").is_some(), "the chosen file is shown");
+}
+
+#[test]
+fn create_reads_the_mesh_in_the_background_and_the_form_is_hidden_meanwhile() {
+    let mut h = harness();
+    let dir = TempDir::new("new-project-create-background");
+    h.state_mut().ui.new_project.file = Some(mesh_file(&dir, TILE_1002_QUAD));
+    h.run_steps(2);
+    let open_project = h.state().session.doc.project.name.clone();
+
+    h.get_by_role_and_label(Role::Button, "Create").click();
+    super::project_loading::step_until_submitted(&mut h);
+
+    assert!(h.state().loading(), "the mesh is read on a worker");
+    assert!(!h.state().ui.windows.new_project, "the form is hidden while it is read, so the status bar's Cancel is reachable");
+    assert_eq!(h.state().session.doc.project.name, open_project, "the open project is not replaced yet");
+
+    super::project_loading::settle(&mut h);
+
+    assert!(!h.state().ui.windows.new_project, "the form closes when the project is ready");
+    assert_eq!(h.state().session.doc.project.name, "tiles");
+}
+
+#[test]
+fn tangent_space_per_fragment_is_checked_and_disabled() {
+    let h = harness();
+
+    let node = h.get_by_role_and_label(Role::CheckBox, "Compute tangent space per fragment");
+    let checkbox = node.accesskit_node();
+    assert!(checkbox.is_disabled(), "it cannot be changed yet");
+    assert_eq!(checkbox.toggled(), Some(egui::accesskit::Toggled::True));
 }
 
 #[test]
@@ -310,9 +345,11 @@ fn ticking_uv_tiles_creates_a_uv_tile_project() {
         h.state_mut().ui.new_project.file = Some(mesh_file(&dir, TILE_1002_QUAD));
         h.state_mut().ui.new_project.resolution = 128;
         h.run_steps(2);
+
         if enable_uv_tiles {
             h.get_by_role_and_label(Role::CheckBox, "Use UV Tile workflow").click();
             h.run_steps(3);
+
             assert!(!disabled(&h, Role::RadioButton, "Keep UV tiles together per material"));
         }
 
@@ -320,19 +357,23 @@ fn ticking_uv_tiles_creates_a_uv_tile_project() {
             h.get_by_role_and_label(Role::CheckBox, "Rebuild mesh UVs").click();
             h.run_steps(3);
         }
+
         h.get_by_role_and_label(Role::CheckBox, "Import cameras").click();
         h.run_steps(2);
         h.get_by_role_and_label(Role::Button, "Create").click();
         h.run_steps(3);
+        super::project_loading::settle(&mut h);
 
         let app = h.state();
         assert!(!app.ui.windows.new_project, "the window closes");
         assert_eq!(app.session.doc.project.name, "tiles");
         assert_eq!(app.session.doc.project.texture_sets[0].uv_tiles, expected_tiles, "UV tiles enabled: {enable_uv_tiles}, rebuild UVs: {rebuild_uvs}");
         assert_eq!(app.session.doc.project.texture_sets[0].resolution, 128);
+
         if rebuild_uvs {
             let bytes = texturecraft_engine::formats::save_project_bytes(&app.session.project_file()).unwrap();
             let reopened = texturecraft_engine::Session::from_project_bytes(&bytes).unwrap();
+
             assert_eq!(reopened.source_mesh().uvs, app.session.source_mesh().uvs);
             assert_eq!(reopened.doc.project.format_version, texturecraft_engine::core::project::REBUILT_MESH_UVS_VERSION);
         }
@@ -387,6 +428,7 @@ fn create_asks_before_discarding_edits_made_after_the_form_opened() {
 
     h.get_by_role_and_label(Role::Button, "Don't save").click();
     h.run_steps(3);
+    super::project_loading::settle(&mut h);
 
     assert!(h.state().ui.windows.new_project);
     assert!(h.state().session.modified, "a failed replacement keeps the old project dirty");
@@ -396,7 +438,12 @@ fn create_asks_before_discarding_edits_made_after_the_form_opened() {
     h.get_by_role_and_label(Role::Button, "Create").click();
     h.run_steps(3);
     h.get_by_role_and_label(Role::Button, "Don't save").click();
-    h.run_steps(3);
+    super::project_loading::step_until_submitted(&mut h);
+
+    assert!(h.state().loading());
+    assert!(h.state().session.modified, "discard consent may only take effect when this replacement succeeds");
+
+    super::project_loading::settle(&mut h);
 
     assert_eq!(h.state().session.doc.project.name, "tiles");
     assert!(!h.state().ui.windows.new_project);

@@ -104,20 +104,27 @@ fn new_project_opens_on_the_template_of_the_last_project() {
     let mut h = app();
     h.state_mut().run("project.template.save", serde_json::json!({"name": "My starter"})).unwrap();
     let ctx = h.ctx.clone();
+
     texturecraft_ui_egui::menus::invoke(h.state_mut(), &ctx, "ui.newProject");
     h.run_steps(3);
+
     assert_eq!(h.state().ui.new_project.template, "PBR - Metallic Roughness", "nothing remembered yet: the default");
+
     h.state_mut().ui.new_project.template = "My starter".into();
     h.state_mut().ui.new_project.file = Some(mesh.display().to_string());
     h.state_mut().session.modified = false;
     h.run_steps(2);
+
     h.get_by_role_and_label(egui::Role::Button, "Create").click();
     h.run_steps(4);
+    super::project_loading::settle(&mut h);
+
     assert!(!h.state().ui.windows.new_project, "the project was created");
     assert_eq!(h.state().ui.last_template, "My starter");
 
     texturecraft_ui_egui::menus::invoke(h.state_mut(), &ctx, "ui.newProject");
     h.run_steps(4);
+
     assert_eq!(h.state().ui.new_project.template, "My starter");
     assert!(h.query_by_value("My starter (your_assets)").is_some());
 }

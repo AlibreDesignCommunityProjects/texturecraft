@@ -70,8 +70,11 @@ fn reopen(h: &mut Harness<'_, TextureCraftApp>, file: &Path) {
     let path = file.to_path_buf();
     h.state_mut().file_dialogs.set_override(Some(Box::new(move |_| Answer::Paths(vec![path.clone()]))));
     let ctx = h.ctx.clone();
+
     texturecraft_ui_egui::menus::invoke(h.state_mut(), &ctx, "file.open");
     h.run_steps(3);
+    super::project_loading::settle(h);
+
     assert_eq!(h.state().session.path.as_deref(), Some(file.display().to_string().as_str()), "the saved project is open");
 }
 
