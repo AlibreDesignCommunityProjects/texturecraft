@@ -830,19 +830,6 @@ mod tests {
     }
 
     #[test]
-    fn replace_normal_resends_only_the_changed_set_and_undoes() {
-        let mut s = Session::new_project("t", texturecraft_geom::primitives::material_ball(), "builtin:material_ball", None, 128).unwrap();
-        s.update();
-        let _ = (s.take_uploads(0), s.take_uploads(1));
-        for (command, args) in [("textureSet.settings", json!({"ts": 0, "normalMixing": "replace"})), ("edit.undo", Value::Null)] {
-            let revision = s.caches[0].material_revision;
-            crate::execute(&mut s, command, &args).unwrap();
-            assert_ne!(s.caches[0].material_revision, revision);
-            assert!(!s.take_uploads(0).is_empty() && s.take_uploads(1).is_empty(), "{command}");
-        }
-    }
-
-    #[test]
     fn ao_mixing_resends_the_set_to_the_viewport_and_undoes() {
         let mut s = Session::new_project("t", texturecraft_geom::primitives::material_ball(), "builtin:material_ball", None, 128).unwrap();
         s.update();

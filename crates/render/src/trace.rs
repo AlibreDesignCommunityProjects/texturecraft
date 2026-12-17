@@ -21,7 +21,7 @@ use std::f32::consts::{PI, TAU};
 use std::sync::Arc;
 
 use rayon::prelude::*;
-use texturecraft_compose::{BakedMaps, Composite, ImageRes};
+use texturecraft_compose::{Composite, ImageRes};
 use texturecraft_core::project::{DisplaySettings, EnvAlignment, LEGACY_DIELECTRIC_F0_SCALE, ToneMapping};
 use texturecraft_core::{Channel, HeightToNormalMethod};
 use texturecraft_geom::glam::{Vec2, Vec3};
@@ -49,8 +49,6 @@ pub struct TraceSet {
     /// Mesh material the set covers.
     pub material: usize,
     pub composite: Composite,
-    /// CPU shading only. The GPU already reads the packed viewport normal
-    pub baked_normal: Option<BakedMaps>,
     /// Height displacement and, with `height_in_normal`, height-to-normal strength
     pub height_strength: f32,
     /// How much more the height slope tilts down the texture than across it ([`texturecraft_core::TextureSet::atlas_height_y_factor`])
@@ -60,23 +58,6 @@ pub struct TraceSet {
 }
 
 impl TraceSet {
-    /// Retain only the normal pixels needed by CPU shading, sharing the original bake
-    pub fn from_set(set: &texturecraft_core::TextureSet, composite: Composite, baked: Option<&BakedMaps>) -> Self {
-        let baked_normal = baked.filter(|_| set.normal_mixing == texturecraft_core::NormalMixing::Combine).and_then(|baked| {
-            let map = texturecraft_core::BakedMap::Normal;
-            Some(BakedMaps { resolution: baked.resolution, maps: [(map, baked.maps.get(&map)?.clone())].into() })
-        });
-        Self {
-            material: set.material,
-            composite,
-            baked_normal,
-            height_strength: set.atlas_height_strength(),
-            height_y_factor: set.atlas_height_y_factor(),
-            height_in_normal: set.height_in_normal(),
-            height_to_normal: set.height_to_normal,
-        }
-    }
-
     /// The strength of the height slope in the shaded normal (0 when normal mixing replaces it)
     pub fn normal_height_strength(&self) -> f32 {
         if self.height_in_normal { self.height_strength } else { 0.0 }
@@ -698,11 +679,7 @@ fn surface(scene: &TraceScene, triangle: u32, u: f32, v: f32, origin: Vec3, dire
         Vec3::new(-slope_x * width as f32 * strength, slope_y * scale_y * strength, 1.0).normalize_or(Vec3::Z)
     });
 
-    let painted = sample_channel(Channel::Normal);
-    let baked =
-        surface_texel.and_then(|(set, [width, height], [x, y])| set.baked_normal.as_ref()?.normal_at(x, y, (width, height), &set.composite.block_scales));
-    let packed = baked.map_or(painted, |base| texturecraft_core::blend::rnm(base, painted));
-    let detail = (Vec3::from(packed) * 2.0 - Vec3::ONE).normalize_or(Vec3::Z);
+    let detail = (Vec3::from(sample_channel(Channel::Normal)) * 2.0 - Vec3::ONE).normalize_or(Vec3::Z);
     let tangent_normal = rnm(height_normal, detail);
     let base_tangent = (mesh_tangent - interpolated_normal * interpolated_normal.dot(mesh_tangent)).normalize_or(interpolated_normal.any_orthonormal_vector());
     let bitangent = interpolated_normal.cross(base_tangent) * sign;
@@ -1418,7 +1395,6 @@ mod tests {
                 composite,
                 height_strength: 0.0,
                 height_y_factor: 1.0,
-                baked_normal: None,
                 height_in_normal: true,
                 height_to_normal: texturecraft_core::HeightToNormalMethod::Smooth,
             }],
@@ -1446,7 +1422,6 @@ mod tests {
             composite,
             height_strength: texture_set.atlas_height_strength(),
             height_y_factor: texture_set.atlas_height_y_factor(),
-            baked_normal: None,
             height_in_normal: true,
             height_to_normal: HeightToNormalMethod::Sharp,
         };
@@ -1699,7 +1674,6 @@ mod tests {
             composite: dielectric_composite(),
             height_strength: 0.0,
             height_y_factor: 1.0,
-            baked_normal: None,
             height_in_normal: true,
             height_to_normal: HeightToNormalMethod::Sharp,
         }];
@@ -1729,7 +1703,6 @@ mod tests {
             composite,
             height_strength: 1.0,
             height_y_factor: 1.0,
-            baked_normal: None,
             height_in_normal: true,
             height_to_normal: HeightToNormalMethod::Sharp,
         }];

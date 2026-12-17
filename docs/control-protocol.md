@@ -302,11 +302,7 @@ width and preserve the texture set's aspect ratio.
 
 `textureSet.settings {ts: 0, normalMixing: "replace", aoMixing: "none",
 heightToNormal: "sharp", uvPadding: "3d"}` changes those four settings in one
-undo step. With `normalMixing: "replace"`, only the Normal channel supplies the
-shaded and exported normal. An empty channel gives a flat normal. Use `"combine"`
-to include the baked normal and Height again. The original mesh map remains
-available for explicit mesh-map views and exports.
-`textureSet.inspect {ts: 0}` reports the size, settings and channels.
+undo step. `textureSet.inspect {ts: 0}` reports the size, settings and channels.
 Island-edge padding is the default for new sets and for older sets without a
 padding mode; sets saved with across-seam padding keep it.
 

@@ -1157,9 +1157,9 @@ impl Session {
             )
         };
         for (texture_set_index, cache) in self.caches.iter_mut().enumerate() {
-            // Both mixing modes change the packed display tiles and the GPU program
-            let mixing = |document: &Document| document.project.texture_sets.get(texture_set_index).map(|set| (set.ao_mixing, set.normal_mixing));
-            if mixing(previous_document) != mixing(&self.doc) {
+            // AO mixing changes the packed display tiles and the GPU program
+            let ao_mixing = |document: &Document| document.project.texture_sets.get(texture_set_index).map(|set| set.ao_mixing);
+            if ao_mixing(previous_document) != ao_mixing(&self.doc) {
                 cache.material_revision = cache.material_revision.wrapping_add(1);
                 cache.upload.extend(texturecraft_compose::all_tiles(cache.size.0, cache.size.1));
             }

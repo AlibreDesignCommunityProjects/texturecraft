@@ -373,8 +373,14 @@ fn trace_scene(app: &TextureCraftApp, cpu_materials: bool) -> TraceScene {
                 // The GPU tracer copies material textures from the viewport
                 Composite::with_size(&[], cache.size.0, cache.size.1)
             };
-            let baked = if cpu_materials { session.baked(ts) } else { None };
-            Some(TraceSet::from_set(set, composite, baked))
+            Some(TraceSet {
+                material: set.material,
+                composite,
+                height_strength,
+                height_y_factor: set.atlas_height_y_factor(),
+                height_in_normal: set.height_in_normal(),
+                height_to_normal: set.height_to_normal,
+            })
         })
         .collect();
     let (mesh, bvh) = match geometry {

@@ -1483,8 +1483,8 @@ impl GpuLink {
                 (Some(ts), Some(device)) if !(ts == active && demand.has_brush()) && !session.caches[ts].dirty.is_empty() => {
                     if self.overview_job.is_some() || out.overview.is_some() {
                         self.pending_overviews.insert(ts);
-                    } else {
-                        self.overview_job = OverviewJob::start(ts, session, device);
+                    } else if let Some(snapshot) = session.overview_snapshot(ts, 128) {
+                        self.overview_job = OverviewJob::start(ts, snapshot, device);
                     }
                     None
                 }
@@ -1539,9 +1539,7 @@ impl GpuLink {
 
             let empty = Default::default();
             let baked = session.doc.baked.get(&texture_set).unwrap_or(&empty);
-            let set = session.doc.project.texture_sets.get(texture_set);
-            let ao_mixing = set.map_or(AoMixing::Multiply, |set| set.ao_mixing);
-            let baked = baked.for_display(set.map(|set| set.normal_mixing).unwrap_or_default());
+            let ao_mixing = session.doc.project.texture_sets.get(texture_set).map_or(AoMixing::Multiply, |set| set.ao_mixing);
             let channels: Vec<Channel> = cache.composite.channels.keys().copied().collect();
             let sent = self.sent.entry(texture_set).or_default();
             let kinds: Vec<DisplayKind> =
@@ -1567,7 +1565,7 @@ impl GpuLink {
                 let bytes: Vec<_> = chunk
                     .par_iter()
                     .flat_map_iter(|&(x, y)| kinds.iter().map(move |&kind| (kind, x, y)))
-                    .map(|(kind, x, y)| (texture_set, kind, x, y, display_tile_bytes(composite, &baked, ao_mixing, kind, x, y, out.tile_shift)))
+                    .map(|(kind, x, y)| (texture_set, kind, x, y, display_tile_bytes(composite, baked, ao_mixing, kind, x, y, out.tile_shift)))
                     .collect();
                 queued += bytes.len();
                 out.tiles.extend(bytes);
@@ -3258,39 +3256,6 @@ pub(crate) mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn replace_normal_updates_the_display_on_both_compositors() {
-        use texturecraft_render::readback::Readback;
-
-        let Some(mut gpu) = Headless::for_required_tests() else { return };
-        for accelerated in [false, true] {
-            let mut session = Session::new_project("normal mixing", primitives::plane(1.0, 1), "builtin:plane", None, 128).unwrap();
-            let baked = session.doc.baked.entry(0).or_default();
-            baked.resolution = 1;
-            baked.maps.insert(BakedMap::Normal, Arc::new(vec![0.8, 0.5, 0.9]));
-            let mut link = link();
-            link.gpu_composite_enabled = accelerated;
-            let mut normal_x = |session: &mut Session| {
-                let scene = link.sync(session, None, None, 0, 0.0);
-                assert_eq!(!scene.composites.is_empty(), accelerated);
-                let (_, errors, _) = scene.apply_display(&mut gpu.renderer, &gpu.device, &gpu.queue);
-                assert!(errors.is_empty(), "{errors:?}");
-                let texture = gpu.renderer.display_textures()[0][DisplayKind::Normal as usize];
-                let (w, h, bytes) = Readback::blocking_level(&gpu.device, &gpu.queue, texture, 0).unwrap();
-                let i = ((h / 2 * w + w / 2) * 8) as usize;
-                u16::from_le_bytes([bytes[i], bytes[i + 1]])
-            };
-            let combined = normal_x(&mut session);
-            assert!(combined > 0x3800, "tilted bake with GPU compositing {accelerated}");
-            execute(&mut session, "textureSet.settings", &json!({"normalMixing":"replace"})).unwrap();
-            assert!(normal_x(&mut session) < 0x1400, "flat normal with GPU compositing {accelerated}");
-            assert!(session.baked(0).unwrap().maps.contains_key(&BakedMap::Normal));
-            execute(&mut session, "edit.undo", &json!({})).unwrap();
-            assert_eq!(normal_x(&mut session), combined);
-        }
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    #[test]
     fn changing_ao_mixing_updates_the_gpu_display() {
         let Some(mut gpu) = Headless::for_required_tests() else { return };
         let mut session = Session::new_project("ao mixing", primitives::plane(1.0, 1), "builtin:plane", None, 128).unwrap();
@@ -4510,7 +4475,7 @@ pub(crate) mod tests {
         let worker = Arc::downgrade(&device);
         let mut session = Session::new_project("overview", primitives::plane(1.0, 1), "builtin:plane", None, 512).unwrap();
         execute(&mut session, "layer.add.fill", &json!({"color": [1.0, 0.0, 0.0]})).unwrap();
-        let job = OverviewJob::start(0, &session, device);
+        let job = OverviewJob::start(0, session.overview_snapshot(0, 128).unwrap(), device);
 
         // The worker waits at the gate until the job is gone; its device goes when it exits
         drop(job);
@@ -4590,40 +4555,6 @@ pub(crate) mod tests {
         assert_eq!(link.preview_memory_budget_mb.load(Ordering::Relaxed), 512);
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    #[test]
-    fn normal_mixing_rejects_late_overviews_after_a_change_and_undo() {
-        let mut s = session(false);
-        let baked = s.doc.baked.entry(0).or_default();
-        baked.resolution = 1;
-        baked.maps.insert(BakedMap::Normal, Arc::new(vec![0.8, 0.5, 0.9]));
-
-        // Deliver snapshots after the command without depending on worker timing.
-        let pending = |s: &Session| {
-            let (send, result) = std::sync::mpsc::channel();
-            let job = OverviewJob { ts: 0, material_revision: s.caches[0].material_revision, result, cancel: Arc::default() };
-            (Some(job), send, s.overview_snapshot(0, 128).unwrap())
-        };
-        let (mut combined, send, snapshot) = pending(&s);
-        execute(&mut s, "textureSet.settings", &json!({"normalMixing":"replace"})).unwrap();
-        send.send(snapshot.render(None, None)).unwrap();
-        assert!(OverviewJob::take(&mut combined, &s).is_none(), "Combine must not seed Replace");
-
-        let (mut replaced, send, snapshot) = pending(&s);
-        s.undo().unwrap();
-        send.send(snapshot.render(None, None)).unwrap();
-        assert!(OverviewJob::take(&mut replaced, &s).is_none(), "Replace must not seed Combine after Undo");
-
-        let (mut current, send, snapshot) = pending(&s);
-        send.send(snapshot.render(None, None)).unwrap();
-        assert!(OverviewJob::take(&mut current, &s).is_some(), "current previews still seed the pending display");
-
-        let (mut running, _send, _) = pending(&s);
-        s.redo().unwrap();
-        assert!(OverviewJob::take(&mut running, &s).is_none());
-        assert!(running.is_none(), "an obsolete worker must not block current tile uploads");
-    }
-
     /// A removed set's running overview gives up the one overview slot for the remaining sets
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
@@ -4635,7 +4566,7 @@ pub(crate) mod tests {
         // The GPU still has a second set whose overview runs
         link.sets.push(link.sets[0]);
         let (_running, result) = std::sync::mpsc::channel();
-        link.overview_job = Some(OverviewJob { ts: 1, material_revision: session.caches[0].material_revision, result, cancel: Arc::default() });
+        link.overview_job = Some(OverviewJob { ts: 1, result, cancel: Arc::default() });
         drop(link.sync(&mut session, None, None, 0, 0.0));
         assert!(link.overview_job.is_none(), "the removed set's overview job is dropped");
     }
@@ -4650,7 +4581,7 @@ pub(crate) mod tests {
         execute(&mut s, "layer.add.paint", &json!({})).unwrap();
         drop(link.sync(&mut s, None, None, 0, 0.0));
         let (_running, result) = std::sync::mpsc::channel();
-        link.overview_job = Some(OverviewJob { ts: s.ts(), material_revision: s.caches[s.ts()].material_revision, result, cancel: Arc::default() });
+        link.overview_job = Some(OverviewJob { ts: s.ts(), result, cancel: Arc::default() });
         drop(link.sync(&mut s, None, None, 0, 0.0));
         assert!(link.overview_job.is_some(), "without a brush the overview keeps running");
 
